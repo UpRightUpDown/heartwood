@@ -43,6 +43,11 @@ pub fn asinh(x: f64) -> f64 {
     libm::asinh(x)
 }
 #[inline]
+pub fn cbrt(x: f64) -> f64 {
+    libm::cbrt(x)
+}
+
+#[inline]
 pub fn hypot(x: f64, y: f64) -> f64 {
     libm::hypot(x, y)
 }

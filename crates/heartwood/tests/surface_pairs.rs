@@ -892,3 +892,69 @@ fn an_edge_that_starts_in_the_second_turn_of_its_curve() {
         assert_eq!(contains(&body, p, 0.0), want, "at {p:?}");
     }
 }
+
+/// Crossing rods whose radii differ by 0.2 to 1 tolerances. Their two loops pass each
+/// other closely twice. They were joined there, and one of the four arcs was 0.006 too
+/// long, which neither `check` nor the audit saw.
+#[test]
+fn crossing_rods_of_almost_one_size() {
+    let mut r = Rng::new(11);
+    let found = (vec3(-0.8139993921669708, -2.429201055396807, -2.1976366406640553),
+        vec3(-0.7175568317259043, 0.3747958395613925, -0.5870607054563889));
+    for i in 0..12 {
+        let (o, z) = if i == 0 {
+            found
+        } else {
+            let mut v = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+            (v() * 10.0, v())
+        };
+        let f = along(o, z);
+        for d in [0.0, 1e-8, 3e-8, 1e-7, 2e-7, 1e-6] {
+            let rod = |z: Vec3, r: f64| cylinder(&along(o - z * 5.0, z), r, 10.0);
+            let (a, b) = (rod(f.z, 2.0 + d), rod(f.x, 2.0));
+            // The common part of two rods of radius 2, and how it grows with one of them.
+            let want = 128.0 / 3.0 + 32.0 * d;
+            for (op, want) in [
+                (Op::Intersect, want),
+                (Op::Union, volume(&a) + volume(&b) - want),
+                (Op::Subtract, volume(&a) - want),
+            ] {
+                let m = mass(&boolean(&a, &b, op).unwrap());
+                assert!((m.volume - want).abs() < 2e-6 && m.error < 1e-7, "{i} {d} {op:?}: {m:?} for {want}");
+            }
+        }
+    }
+}
+
+/// Cones with a common apex meet in rulings, where nothing but the leading term of the
+/// equation has a sign.
+#[test]
+fn cones_with_a_common_apex() {
+    for (one, two, lean) in [
+        (0.5, 0.5, 0.22), (0.4, 0.7, 0.5), (1.0, 0.6, 0.7), (1.2, 1.0, 0.7), (0.5, 0.5, 0.75),
+        (0.4, 0.7, 0.9), (1.0, 0.6, 1.3), (1.2, 1.0, 1.7),
+    ] {
+        for f in [Frame::WORLD, along(vec3(3.2542742, -1.7963133, -1.626798), vec3(0.3, -0.7, 0.5))] {
+            for lift in [0.0, 1e-8, 1e-6] {
+                let cut = |half: f64| 5.0 * sin_cos(half).0 / sin_cos(half).1;
+                let (s, c) = sin_cos(lean);
+                let g = along(f.o + f.z * lift, f.z * c + f.x * s);
+                let (a, b) = (cone(&f, 0.0, cut(one), 5.0), cone(&g, 0.0, cut(two), 5.0));
+                let part = |a: &Body, b: &Body, op| {
+                    let body = boolean(a, b, op).unwrap_or_else(|e| panic!("{one} {two} {lean} {lift} {op:?}: {e}"));
+                    check(&body, 1e-7).unwrap();
+                    volume(&body)
+                };
+                let both = part(&a, &b, Op::Intersect);
+                let sums = [
+                    (part(&a, &b, Op::Union) + both, volume(&a) + volume(&b)),
+                    (part(&a, &b, Op::Subtract) + both, volume(&a)),
+                    (part(&b, &a, Op::Subtract) + both, volume(&b)),
+                ];
+                for (got, want) in sums {
+                    assert!(both > 0.0 && (got - want).abs() < 1e-6, "{one} {two} {lean} {lift}: {got} for {want}");
+                }
+            }
+        }
+    }
+}

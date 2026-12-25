@@ -125,6 +125,62 @@ fn a_line_almost_along_a_cylinder_meets_it() {
 }
 
 #[test]
+fn a_line_meets_a_ball_beside_the_axis_of_its_frame() {
+    // The axis of a ball's frame means nothing, and a line can be almost along it.
+    let ball = Surface::Sphere { f: Frame::WORLD, r: 1.0 };
+    for e in [0.0, 1e-9, 1e-6, 1e-3] {
+        let o = vec3(0.6, 0.0, 1e4);
+        let d = vec3(e, 0.0, -1.0).unit();
+        let t = line_quadric(o, d, &ball);
+        assert_eq!(t.len(), 2 - 2 * usize::from(e == 1e-3), "{t:?} at {e}");
+        assert!(t.iter().all(|&t| ball.dist(o + d * t).abs() < 1e-11), "{t:?} at {e}");
+    }
+}
+
+#[test]
+fn a_steep_line_through_the_tip_of_a_cone_meets_it_once() {
+    let cone = Surface::Cone { f: Frame::WORLD, r: 1.0, sin: 0.6, cos: 0.8 };
+    let tip = cone.apex().unwrap();
+    for i in 0..200 {
+        let a = i as f64;
+        let (s, c) = sin_cos(a);
+        let d = vec3(0.3 * s, 0.3 * c, if i % 2 == 0 { 1.0 } else { -1.0 }).unit();
+        let t = line_quadric(tip - d * (0.37 * a), d, &cone);
+        assert!(t.len() == 1 && (t[0] - 0.37 * a).abs() < 1e-12, "{t:?} at {i}");
+    }
+}
+
+#[test]
+fn the_closest_points_of_thin_and_flat_conics_are_found() {
+    let f = Frame::WORLD;
+    let conics = [
+        Curve::Ellipse { f, a: 3.0, b: 1e-7 },
+        Curve::Ellipse { f, a: 1e-3, b: 3.0 },
+        Curve::Ellipse { f, a: 2.0, b: 2.0 - 1e-12 },
+        Curve::Hyperbola { f, a: 1e-4, b: 1.0 },
+        Curve::Hyperbola { f, a: 1.0, b: 1e-4 },
+        Curve::Parabola { f, focal: 1e-6 },
+        Curve::Parabola { f, focal: 1e3 },
+    ];
+    for c in &conics {
+        for t in [0.0, 1e-9, 1e-3, 0.4, 1.0, 1.5, 3.0, -0.7, -2.5] {
+            // The closest point does not move when the place goes off along the normal, on
+            // the outside of the bend.
+            let (p, d, n) = (c.eval(t), c.d1(t).1, c.d2(t).reject(c.d1(t).1.unit()));
+            if d.norm() < 1e-6 || matches!(c, Curve::Hyperbola { .. }) && t.abs() > 2.0 {
+                continue;
+            }
+            for far in [0.0, 1e-6, 1.0, 1e3] {
+                let q = p - n.unit() * far;
+                let got = c.eval(c.project(q, -3.2)).dist(q);
+                let slack = 1e-13 * (1.0 + far) + 1e-15 * p.norm();
+                assert!(got <= far + slack, "{c:?} at {t}, {far} away: {got}");
+            }
+        }
+    }
+}
+
+#[test]
 fn curves_of_two_surfaces_lie_on_both() {
     // Nearly parallel planes.
     let a = Surface::Plane(Frame::from_z(vec3(3.0, 40.0, -7.0), vec3(0.3, -0.7, 0.5)));
@@ -346,7 +402,6 @@ fn a_long_line_meets_a_small_ring() {
 }
 
 #[test]
-#[ignore = "Newton's method runs away from the closest point of a parabola"]
 fn the_closest_point_of_a_parabola_is_found_from_far() {
     let c = Curve::Parabola { f: Frame::WORLD, focal: 0.01 };
     for (x, y) in [(-1e4, 1e4), (-3e3, 2e4), (1e4, 1e4), (2e4, 1e3), (-1e4, 10.0)] {

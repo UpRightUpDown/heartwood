@@ -5,10 +5,10 @@ use super::nurbs::NurbsCurve;
 use super::section::SectionCurve;
 use crate::math::poly::{self, Params};
 use crate::math::{
-    Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, sin_cos, sinh, wrap_angle,
+    Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cbrt, cosh, sin_cos, sinh, wrap_angle,
 };
 use smallvec::SmallVec;
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,12 +137,11 @@ impl Curve {
             }
             Curve::Parabola { f, focal } => {
                 let q = p - f.o;
-                let (x, y) = (q.dot(f.x), q.dot(f.y));
-                self.newton_project(p, if x > 0.0 { (4.0 * focal * x).sqrt().copysign(y) } else { y })
+                parabola_place(q.dot(f.x), q.dot(f.y), *focal)
             }
-            Curve::Hyperbola { f, b, .. } => {
+            Curve::Hyperbola { f, a, b } => {
                 let q = p - f.o;
-                self.newton_project(p, asinh(q.dot(f.y) / b))
+                hyperbola_place(q.dot(f.x), q.dot(f.y), *a, *b)
             }
             Curve::Section(s) => {
                 let t = self.newton_project(p, s.nearest(p));
@@ -455,27 +454,71 @@ pub fn arc_step(r: f64, chord: f64, angle: f64) -> f64 {
     by_chord.min(angle).max(1e-4)
 }
 
-/// Angle parameter of the closest point of an ellipse to `(x, y)`.
-fn ellipse_angle(x: f64, y: f64, a: f64, b: f64) -> f64 {
-    // Robust iteration on the evolute, in the first quadrant.
-    let (px, py) = (x.abs(), y.abs());
-    let (mut c, mut s) = (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2);
-    for _ in 0..60 {
-        let (ex, ey) = ((a * a - b * b) * c * c * c / a, (b * b - a * a) * s * s * s / b);
-        let (rx, ry) = (a * c - ex, b * s - ey);
-        let (qx, qy) = (px - ex, py - ey);
-        let r = (rx * rx + ry * ry).sqrt();
-        let q = (qx * qx + qy * qy).sqrt().max(1e-300);
-        let nc = ((qx * r / q + ex) / a).clamp(0.0, 1.0);
-        let ns = ((qy * r / q + ey) / b).clamp(0.0, 1.0);
-        let l = (nc * nc + ns * ns).sqrt().max(1e-300);
-        let (nc, ns) = (nc / l, ns / l);
-        let done = (nc - c).abs() + (ns - s).abs() < 1e-16;
-        (c, s) = (nc, ns);
-        if done {
+/// Newton's method from a bound of the root on the side from which it cannot pass the
+/// root, because the function bends the right way. `step` gives value over slope. It is
+/// done when rounding turns it around.
+fn one_way(mut t: f64, step: impl Fn(f64) -> f64) -> f64 {
+    let first = step(t);
+    let mut s = first;
+    for _ in 0..200 {
+        if !(s * first > 0.0) || t - s == t {
             break;
         }
+        t -= s;
+        s = step(t);
     }
+    t
+}
+
+/// Parameter of the closest point of a parabola to `(x, y)`: the positive root of
+/// `t^3 + p t - q`, on the side of `y`. It is convex there.
+fn parabola_place(x: f64, y: f64, focal: f64) -> f64 {
+    let (p, q) = (4.0 * focal * (2.0 * focal - x), 8.0 * focal * focal * y.abs());
+    let mut top = (2.0 * p.abs()).sqrt() + cbrt(2.0 * q);
+    if p > 0.0 {
+        top = top.min(q / p);
+    }
+    one_way(top, |t| (t * (t * t + p) - q) / (3.0 * t * t + p)).copysign(y)
+}
+
+/// Parameter of the closest point of a hyperbola to `(x, y)`. With `s = sinh t` it is the
+/// positive root of `c s - k s / sqrt(1 + s^2) - q`, on the side of `y`, where
+/// `c = a^2 + b^2`, `k = a x` and `q = b |y|`.
+fn hyperbola_place(x: f64, y: f64, a: f64, b: f64) -> f64 {
+    let (c, k, q) = (a * a + b * b, a * x, b * y.abs());
+    // Convex for a positive `k`, so from above, and concave otherwise, so from below.
+    let start = if k > 0.0 { (k + q) / c } else { (q / (c - k)).max((q + k) / c) };
+    let s = one_way(start, |s| {
+        let w = (1.0 + s * s).sqrt();
+        (c * s - k * s / w - q) / (c - k / (w * w * w))
+    });
+    asinh(s).copysign(y)
+}
+
+/// Angle parameter of the closest point of an ellipse to `(x, y)`. The closest point of
+/// the ellipse with half axes `a > b` has the cosine `u / (w + m)` and the sine `v / w`,
+/// where `u = a |x| / b^2`, `v = |y| / b` and `m = a^2 / b^2 - 1`, and `w` is where the
+/// squares of the two add up to 1. One over the root of that sum is concave in `w` and
+/// almost a line.
+fn ellipse_angle(x: f64, y: f64, a: f64, b: f64) -> f64 {
+    if a < b {
+        return FRAC_PI_2 - ellipse_angle(y, x, b, a);
+    }
+    let (u, v, m) = (a * x.abs() / (b * b), y.abs() / b, (a - b) * (a + b) / (b * b));
+    let (c, s) = if v == 0.0 && u < m {
+        // On the long axis, between the two centres of curvature.
+        (u / m, ((m - u) * (m + u)).sqrt() / m)
+    } else if v == 0.0 {
+        (1.0, 0.0)
+    } else {
+        let w = one_way(v.max(u - m), |w| {
+            let (c, s) = (u / (w + m), v / w);
+            let n = c * c + s * s;
+            // The slope of `1 / sqrt(n)` is `(c^2 / (w + m) + s^2 / w) / n^(3/2)`.
+            (1.0 - n.sqrt()) * n / (c * c / (w + m) + s * s / w)
+        });
+        (u / (w + m), v / w)
+    };
     atan2(s.copysign(y), c.copysign(x))
 }
 

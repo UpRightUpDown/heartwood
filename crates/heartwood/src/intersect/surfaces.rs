@@ -1472,21 +1472,36 @@ pub fn line_quadric(o: Point, d: Vec3, s: &Surface) -> SmallVec<[f64; 2]> {
             if k == 0.0 { smallvec![] } else { smallvec![(f.o - o).dot(f.z) / k] }
         }
         _ => {
-            // Start from the point nearest the axis, for accuracy.
-            let f = s.frame();
-            let (x, w) = (d.reject(f.z), f.o - o);
-            let t0 = if x.norm2() > 1e-12 * d.norm2() { w.dot(x) / x.norm2() } else { w.dot(d) / d.norm2() };
-            let p = o + d * t0;
-            let Some(q) = Quadric::new(s, p, 0.0) else { return smallvec![] };
-            let (a, b, c) = q.along(p, d);
-            quadratic(a, 2.0 * b, c)
-                .into_iter()
-                .map(|t| t + t0)
-                .filter(|&t| match s {
-                    Surface::Cone { f, .. } => (o + d * t - s.apex().unwrap()).dot(f.z) >= 0.0,
-                    _ => true,
-                })
-                .collect()
+            // Start from the point nearest the axis or the centre, for accuracy.
+            let (f, w) = (s.frame(), s.frame().o - o);
+            let ball = matches!(s, Surface::Sphere { .. });
+            let x = if ball { d } else { d.reject(f.z) };
+            let x = if x.norm2() > 1e-12 * d.norm2() { x } else { d };
+            let t0 = w.dot(x) / x.norm2();
+            let from = |p: Point| Quadric::new(s, p, 0.0).map(|q| q.along(p, d));
+            let Some((a, b, c)) = from(o + d * t0) else { return smallvec![] };
+            let mut out = quadratic(a, 2.0 * b, c);
+            for t in &mut out {
+                // Read again from the place itself. The start of a line almost along
+                // the axis can be so far away that it is not known well.
+                *t += t0;
+                let Some((a, b, c)) = from(o + d * *t) else { continue };
+                let step = c / (b + (b * b - a * c).sqrt().copysign(b));
+                *t -= if step.is_finite() { step } else { 0.0 };
+            }
+            if let Some(apex) = s.apex() {
+                // A line steeper than the wall meets each half of the double cone once,
+                // and a flatter one meets the same half twice. So heights that are only
+                // rounding, next to the tip, cannot lose one of two places.
+                let up = |t: f64| (o + d * t - apex).dot(f.z);
+                match out[..] {
+                    [t, u] if a < 0.0 => out = smallvec![if up(t) > up(u) { t } else { u }],
+                    [t, u] if up(t) + up(u) < 0.0 => out.clear(),
+                    [t] if up(t) < 0.0 => out.clear(),
+                    _ => {}
+                }
+            }
+            out
         }
     }
 }
