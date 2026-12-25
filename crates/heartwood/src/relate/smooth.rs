@@ -292,12 +292,17 @@ pub(super) fn settle(
                 continue;
             }
         }
-        // Halve the direction in which it bends more.
+        // Halve the direction in which it bends more. Bends that are no more than rounding
+        // say nothing, and then it is the one in which the values change more.
         let halves = |r: Range| {
             let m = mix(r, 0.4871);
             [(m, r.1), (r.0, m)]
         };
-        let (p, q) = (a.0.abs().max(a.1.abs()), b.0.abs().max(b.1.abs()));
+        let most = |r: Range| r.0.abs().max(r.1.abs());
+        let (mut p, mut q) = (most(a), most(b));
+        if p.max(q) <= slack {
+            (p, q) = (most(du), most(dv));
+        }
         if p > q || (p == q && depth % 2 == 0) {
             todo.extend(halves(u).map(|u| (u, v, depth + 1)));
         } else {

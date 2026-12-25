@@ -1071,7 +1071,20 @@ fn a_shallow_dent_is_an_overlap() {
     }
 }
 
-/// A block above a wavy bottom, 10 long and 1 wide. Its height at `t`, from 0 to 1 along
+/// A block over a wavy bottom, which starts at the origin. `rows` has the heights of the
+/// control points along it, one row for each step across.
+fn over_waves(rows: &[&[f64]], long: f64, wide: f64, up: f64) -> Body {
+    let (p, q) = (rows[0].len() - 1, rows.len() - 1);
+    let at = |i: usize, j: usize| {
+        vec3(long * i as f64 / p as f64, wide * j as f64 / q as f64, rows[j][i])
+    };
+    let points = (0..=q).flat_map(|j| (0..=p).map(move |i| at(i, j))).collect();
+    let knots = |n: usize| [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+    let bottom = NurbsSurface::new(p, q, knots(p), knots(q), points, None).unwrap();
+    extrude_surface(&bottom, vec3(0.0, 0.0, up)).unwrap()
+}
+
+/// A block over a wavy bottom, 10 long and 1 wide. Its height at `t`, from 0 to 1 along
 /// it, is `9.504 t - 7200 q` with `q = w^3 / 6 + 3 w^2 / 64` and `w = t^2 - t`.
 ///
 /// The derivative of `q` is `t (t - 1/4) (t - 1/2) (t - 3/4) (t - 1)`, so the long edges
@@ -1085,11 +1098,8 @@ fn wavy_block() -> Body {
         let power = |k: usize| -7200.0 * q[k] + if k == 1 { 9.504 } else { 0.0 };
         (0..=i).map(|k| power(k) * choose(i, k) / choose(6, k)).sum()
     };
-    let points = (0..14).map(|k| vec3((k % 7) as f64 / 0.6, (k / 7) as f64, height(k % 7)));
-    let knots = [[0.0; 7], [1.0; 7]].concat();
-    let ends = vec![0.0, 0.0, 1.0, 1.0];
-    let bottom = NurbsSurface::new(6, 1, knots, ends, points.collect(), None).unwrap();
-    extrude_surface(&bottom, vec3(0.0, 0.0, 30.0)).unwrap()
+    let row: [f64; 7] = std::array::from_fn(height);
+    over_waves(&[&row, &row], 10.0, 1.0, 30.0)
 }
 
 #[test]
@@ -1101,4 +1111,15 @@ fn edges_that_turn_to_and_fro() {
         let want = f64::hypot(0.5, -1.824 - low) - big;
         far_by(&wavy_block(), &to_nurbs(&rod).unwrap(), want, &format!("rod {big}"));
     }
+}
+
+/// Many places of the two faces are about equally far from each other. They are too many
+/// to look at, and none of them matters once the closest place is known.
+#[test]
+fn a_rod_under_the_edge_of_a_wavy_block() {
+    let rows = [[-2.0, 3.0, 2.0, 2.0, 2.0], [3.0, 1.0, -4.0, 2.0, -1.0]];
+    let waves = over_waves(&[&rows[0], &rows[1]], 12.0, 12.0, 40.0);
+    let rod = cylinder(&along(vec3(-20.0, 3.0, -6.0), Vec3::X), 0.5, 50.0);
+    // The edge over the rod is a line that rises by 5 over 12.
+    far_by(&waves, &to_nurbs(&rod).unwrap(), 63.0 / 13.0 - 0.5, "an edge over a rod");
 }

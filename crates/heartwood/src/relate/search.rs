@@ -53,6 +53,7 @@ pub(super) fn search<'a>(
 ) -> Search<'a> {
     let mut s = Search { bodies: [a, b], limit, enough, best: None, failed: false };
     s.guess();
+    let mut again: SmallVec<[(FaceId, FaceId, f64); 2]> = SmallVec::new();
     for (gap, f) in near(a, &b.bbox(), limit) {
         if gap > limit.get() {
             break;
@@ -61,7 +62,20 @@ pub(super) fn search<'a>(
             if gap > limit.get() {
                 break;
             }
+            let before = limit.get();
             s.faces(f, g);
+            if std::mem::take(&mut s.failed) {
+                again.push((f, g, before));
+            }
+        }
+    }
+    // Two faces can have too many places with about the same distance to look at them all.
+    // None of these matter when the other faces come closer, which is known by now.
+    for (f, g, before) in again {
+        if limit.get() < before {
+            s.faces(f, g);
+        } else {
+            s.failed = true;
         }
     }
     s
