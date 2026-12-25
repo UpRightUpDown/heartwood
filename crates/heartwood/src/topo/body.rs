@@ -101,6 +101,13 @@ impl Loop {
             Fins::Many(d) => Some(Arc::as_ptr(d).cast()),
         }
     }
+    /// The layout, if it has been worked out.
+    pub(crate) fn layout(&self) -> Option<&Arc<LoopChart>> {
+        match &self.0 {
+            Fins::One(_, chart) => chart.get(),
+            Fins::Many(d) => d.chart.get(),
+        }
+    }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         match (&self.0, &o.0) {
             // Edges are never exchanged under their handle.
@@ -167,6 +174,11 @@ impl Face {
             places: OnceLock::new(),
             mass: Kept::default(),
         }
+    }
+    /// For a caller who knows the box already.
+    pub(crate) fn with_bbox(mut self, b: Aabb) -> Face {
+        self.bbox = OnceLock::from(b);
+        self
     }
     pub fn with_tag(mut self, tag: u64) -> Face {
         self.tag = tag;

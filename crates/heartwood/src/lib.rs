@@ -7,6 +7,7 @@ pub mod boolean;
 mod bvh;
 mod cells;
 pub mod convert;
+pub mod direct;
 pub mod geom;
 pub mod hole;
 pub mod intersect;

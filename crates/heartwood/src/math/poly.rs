@@ -544,6 +544,42 @@ mod tests {
     }
 
     #[test]
+    fn a_root_is_found_past_an_end_that_is_nearly_one() {
+        for k in 0..200 {
+            let end = k as f64 * 1e-17;
+            let g = |t: f64| (t - 0.3) * (t - 1.0) - end;
+            let x = find_root(g, 0.0, g(0.0), 1.0, -end);
+            assert!(end == 0.0 || (x - 0.3).abs() < 1e-14, "{end}: {x}");
+            let g = |t: f64| (0.7 - t) * t + end;
+            let x = find_root(g, 0.0, end, 1.0, g(1.0));
+            assert!(end == 0.0 || (x - 0.7).abs() < 1e-14, "{end}: {x}");
+        }
+    }
+
+    #[test]
+    fn a_circle_meets_a_cylinder_four_times() {
+        use crate::geom::{Curve, Surface};
+        use crate::math::Frame;
+        use crate::math::vec::vec3;
+        let mut n = [0; 9];
+        for i in 0..1000 {
+            let f = Frame::from_z(vec3(-11.96, -2.531, 14.6), crate::math::Vec3::X);
+            let s = Surface::Cylinder { f, r: 4.9 };
+            let c = Curve::Circle {
+                f: Frame::WORLD.at(vec3(0.0, 0.0, 19.0)),
+                r: 8.0 + 0.005 * i as f64,
+            };
+            let Zeros::At(z) =
+                crate::intersect::curve_surface(&c, 0.0, std::f64::consts::TAU, &s, 1e-7)
+            else {
+                panic!()
+            };
+            n[z.len()] += 1;
+        }
+        assert_eq!(n, [0, 0, 0, 0, 1000, 0, 0, 0, 0]);
+    }
+
+    #[test]
     fn quadratic_keeps_small_roots() {
         let r = quadratic(1.0, -1e8, 1.0);
         assert!((r[0] - 1e-8).abs() < 1e-22);

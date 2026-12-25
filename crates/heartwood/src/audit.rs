@@ -934,4 +934,50 @@ mod tests {
         assert_eq!(r.next_u64(), 0xE220_A839_7B1D_CDAF);
         assert_eq!(r.next_u64(), 0x6E78_9E6A_A1B9_65F4);
     }
+
+    /// The volume of such a ring counts the lens in its middle twice. A point in
+    /// the middle would show it, but the winding number is off by up to 0.4 for a
+    /// point on the axis of a ring, also when the solid is sound.
+    #[test]
+    #[ignore = "no point is tried in the lens in the middle of a ring when the lens is small"]
+    fn a_ring_does_not_run_through_itself() {
+        let ring = |minor: f64| {
+            let mut b = Body::new();
+            let surface = Surface::Torus { f: Frame::WORLD, major: 10.0, minor };
+            b.add_face(Face::new(surface, true, []));
+            b
+        };
+        assert_eq!(audit_body(&ring(9.9)), Ok(()));
+        for minor in [10.01, 11.0, 30.0] {
+            assert!(matches!(audit_body(&ring(minor)), Err(AuditFailure::Winding { .. })));
+        }
+    }
+
+    /// A wedge that stands in the inner corner of an L touches it along an edge.
+    /// Most of what is around that edge is inside the L, but the wedge is not.
+    #[test]
+    fn shells_may_touch_along_an_edge() {
+        let l = [(0., 0.), (4., 0.), (4., 2.), (2., 2.), (2., 4.), (0., 4.)];
+        let l = prism(&Frame::WORLD, &l.map(|p| vec2(p.0, p.1)), 3.0);
+        let wedge = [vec2(2.0, 2.0), vec2(4.0, 2.5), vec2(2.5, 4.0)];
+        let wedge = prism(&Frame::WORLD, &wedge, 3.0);
+        let faces: Vec<_> = wedge.faces().map(|f| f.1).collect();
+        // Every edge of every face comes first once.
+        for (i, turn) in (0..faces.len()).flat_map(|i| (0..4).map(move |k| (i, k))) {
+            let mut both = l.clone();
+            let verts: Vec<_> = wedge.vertices().map(|(_, v)| both.add_vertex(v.p)).collect();
+            let put = |v: VertId| verts[v.0 as usize];
+            let edges: Vec<_> =
+                wedge.edges().map(|(_, e)| both.add_edge(e.geom.clone(), e.v.map(put))).collect();
+            for f in faces[i..].iter().chain(&faces[..i]) {
+                let mut ends: Vec<_> =
+                    f.fins().map(|x| fin(edges[x.edge.0 as usize], x.fwd)).collect();
+                let n = ends.len();
+                ends.rotate_left(turn % n);
+                both.add_face(Face::new(f.surface.clone(), f.sense, [ends]));
+            }
+            assert_eq!(both.shells().len(), 2);
+            assert_eq!(audit_body(&both), Ok(()));
+        }
+    }
 }

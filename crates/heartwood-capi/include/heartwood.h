@@ -128,6 +128,8 @@ typedef int32_t HwStatus;
 #define HW_ERROR_RELATE 14
 /* A picture with visible and hidden lines was refused. */
 #define HW_ERROR_VIEW 15
+/* An offset, a shell, a draft, or a move or deletion of faces was refused. */
+#define HW_ERROR_DIRECT 16
 
 /* HW_ABI_VERSION of the library, to compare with that of the header. */
 HW_API uint32_t hw_abi_version(void);
@@ -347,6 +349,37 @@ HW_API HwStatus hw_revolve(const HwProfile *profile, const HwAxis *axis, double 
 /* Moves a profile along a path that starts in its plane and square to it. */
 HW_API HwStatus hw_pipe(const HwProfile *profile, const HwPath *path, HwBody **out);
 
+/* ------------------------------------------------------------ edits of faces */
+
+/* These change some faces of a body, and the faces around them follow until they meet
+ * again. Edges stay sharp. A face that shrinks to nothing on the way is taken out.
+ * Faces, edges and vertices that stay keep their numbers. Where no result is clearly
+ * right, the edit is refused with HW_ERROR_DIRECT, and hw_last_error says at which face.
+ * Free-form faces cannot be changed, but may lie elsewhere on the body. */
+
+/* Moves all faces outwards by `distance`, or inwards when it is negative. */
+HW_API HwStatus hw_offset_body(const HwBody *body, double distance, HwBody **out);
+/* The same for some faces. */
+HW_API HwStatus hw_offset_faces(const HwBody *body, const uint32_t *faces, size_t count,
+                                double distance, HwBody **out);
+/* Hollows a body out and leaves a wall along its faces. The `count` faces in `open` get no
+ * wall. Without any the hollow is closed. The wall lies inside of the faces, or outside
+ * of them when `thickness` is negative. */
+HW_API HwStatus hw_shell(const HwBody *body, const uint32_t *open, size_t count,
+                         double thickness, HwBody **out);
+/* Tilts faces by `angle`, so that a part comes out of its mould. The direction of `plane`
+ * is the one in which it is pulled, and with a positive angle the part gets narrower that
+ * way. The faces stay where they are in the plane through the origin of `plane`. */
+HW_API HwStatus hw_draft(const HwBody *body, const uint32_t *faces, size_t count,
+                         const HwAxis *plane, double angle, HwBody **out);
+/* Moves some faces. The transform may turn and shift, and nothing else. */
+HW_API HwStatus hw_move_faces(const HwBody *body, const uint32_t *faces, size_t count,
+                              const HwTransform *transform, HwBody **out);
+/* Takes faces away and lets the ones around them grow until they close the gap. This
+ * removes a hole, a pocket, a boss or a chamfer when all of its faces are named. */
+HW_API HwStatus hw_delete_faces(const HwBody *body, const uint32_t *faces, size_t count,
+                                HwBody **out);
+
 /* ------------------------------------------------- measurements and checks */
 
 /* Mass properties with density 1. */
@@ -478,8 +511,8 @@ HW_API HwStatus hw_group_closest(const HwGroup *group, const HwVec3 *point, size
 /* ----------------------------------------------------------------- topology */
 
 /* Faces, edges and vertices have numbers, which can have gaps. The notes at the
- * booleans say which of them stay the same in a result. Other operations give new
- * numbers, and so do transforms when there are gaps. */
+ * booleans, the transforms and the edits of faces say which of them stay the same in a
+ * result. Other operations give new numbers. */
 typedef struct HwCounts { uint32_t faces, edges, vertices; } HwCounts;
 HW_API HwStatus hw_counts(const HwBody *body, HwCounts *out);
 HW_API HwStatus hw_faces(const HwBody *body, uint32_t *ids, size_t capacity, size_t *count);

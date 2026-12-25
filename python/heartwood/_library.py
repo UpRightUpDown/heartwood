@@ -337,6 +337,12 @@ FUNCTIONS: dict[str, list[Any]] = {
     "hw_union_all": [OBJECTS, c_size_t, OBJECTS, OBJECTS],
     "hw_boolean_all": [OBJECT, OBJECTS, c_size_t, c_int32, OBJECTS, OBJECTS, OBJECTS],
     "hw_hole": [OBJECT, FRAME, c_size_t, POINTER(HwHole), OBJECTS, OBJECTS, OBJECTS],
+    "hw_offset_body": [OBJECT, c_double, OBJECTS],
+    "hw_offset_faces": [OBJECT, IDS, c_size_t, c_double, OBJECTS],
+    "hw_shell": [OBJECT, IDS, c_size_t, c_double, OBJECTS],
+    "hw_draft": [OBJECT, IDS, c_size_t, AXIS, c_double, OBJECTS],
+    "hw_move_faces": [OBJECT, IDS, c_size_t, POINTER(HwTransform), OBJECTS],
+    "hw_delete_faces": [OBJECT, IDS, c_size_t, OBJECTS],
     "hw_translate": [OBJECT, c_double, c_double, c_double, OBJECTS],
     "hw_rotate": [OBJECT, AXIS, c_double, OBJECTS],
     "hw_scale": [OBJECT, VEC3, c_double, OBJECTS],
@@ -452,6 +458,10 @@ WORDS = {
     "hw_rotate": "- - angle",
     "hw_scale": "- - factor",
     "hw_round_points": "- radius start",
+    "hw_offset_body": "- distance",
+    "hw_offset_faces": "- - - distance",
+    "hw_shell": "- - - thickness",
+    "hw_draft": "- - - - angle",
     "hw_path_rounded": "- - radius",
     "hw_extrude_between": "- start end",
     "hw_extrude_drafted": "- height draft",
@@ -536,6 +546,10 @@ class ViewError(HeartwoodError):
     """A picture with visible and hidden lines was refused."""
 
 
+class DirectError(HeartwoodError):
+    """An offset, a shell, a draft, or a move or deletion of faces was refused."""
+
+
 class HeartwoodWarning(UserWarning):
     """Something was done and is probably not what was meant: a cut that changed nothing,
     a part of a file that was left out, or a file that other programs may reject.
@@ -562,6 +576,7 @@ ERRORS: list[type[HeartwoodError]] = [
     DamagedError,
     RelateError,
     ViewError,
+    DirectError,
 ]
 
 

@@ -28,6 +28,7 @@ constants! { HwStatus:
     HW_ERROR_DAMAGED = 13,
     HW_ERROR_RELATE = 14,
     HW_ERROR_VIEW = 15,
+    HW_ERROR_DIRECT = 16,
 }
 constants! { i32:
     HW_UNION = 0,
