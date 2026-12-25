@@ -465,6 +465,26 @@ fn a_round_that_just_spans_the_next_hole() {
     }
 }
 
+/// The top of a post with a quarter cut out of it. What the ball leaves of the
+/// top falls into two parts once the inner corner passes the round contact.
+#[test]
+fn a_face_that_falls_into_two_parts() {
+    let post = cylinder(&Frame::WORLD, 4.4, 8.0);
+    let b = subtract(&post, &block(&Frame::WORLD.at(vec3(0.8, 1.8, 5.0)), Vec3::splat(6.0)));
+    let b = b.unwrap();
+    let rim = edges_where(&b, |p| (p.z - 8.0).abs() < 1e-9);
+    assert_eq!(rim.len(), 3);
+    // The corner is at (0.8 - r, 1.8 - r) and the contact has a radius of
+    // 4.4 - r, so they meet at 2.52666.
+    for r in [1.0, 2.5, 2.5266] {
+        sound(&round(&b, &rim, r).unwrap());
+    }
+    for r in [2.5267, 2.53, 2.55, 2.59] {
+        let r = round(&b, &rim, r).map(|c| mass(&c).volume);
+        assert!(r.is_err(), "{r:?}");
+    }
+}
+
 /// Half a tunnel along the end of a block touches its bottom. The strip across
 /// the tunnel meets it in two mirrored curves, and with a radius of 4 both begin
 /// and end in the same points.

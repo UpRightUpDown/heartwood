@@ -396,6 +396,9 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
         others.sort_unstable();
         for y in others.iter().map(|&i| &zones[i as usize]) {
             let apart = z.ends.iter().all(|v| v.is_none() || !y.ends.contains(v));
+            if !apart && (sides_cross(job, z, y) || sides_cross(job, y, z)) {
+                return Err(job.narrow(z.edge));
+            }
             if apart
                 && z.slab.overlaps(&y.slab.bb)
                 && y.slab.overlaps(&z.slab.bb)
@@ -611,8 +614,8 @@ fn edges_clash(sheets: &Sheets, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
     })
 }
 
-/// Whether an edge that was cut at the end of a contact curve meets that curve
-/// a second time, as a round edge can. It leaves the new surface along a common
+/// Whether an edge that ends at an end of a contact curve meets that curve a
+/// second time, as a round edge can. It may leave the new surface along a common
 /// tangent, so the two curves are compared within the face.
 fn comes_back(job: &Job, z: &Zone, f: FaceId, g: &EdgeGeom) -> bool {
     let Kind::Strip { s, .. } = &z.kind else { return false };
@@ -625,6 +628,17 @@ fn comes_back(job: &Job, z: &Zone, f: FaceId, g: &EdgeGeom) -> bool {
                 let far = |q: Point| p.dist(q) > SLACK;
                 far(c.start()) && far(c.end()) && c.nearest(p).1 <= TOL
             })
+    })
+}
+
+/// Whether the sides of two strips that share a corner meet once more on a face
+/// between them, away from the ends of the first one. The corner only looks at
+/// the place where they should meet.
+fn sides_cross(job: &Job, a: &Zone, b: &Zone) -> bool {
+    let Kind::Strip { s, .. } = &b.kind else { return false };
+    s.sides.iter().filter(|x| job.body.get_face(x.face).is_some()).any(|x| {
+        let side = b.rim.iter().find(|r| x.curve.as_ref() == Some(&r.1.curve));
+        side.is_some_and(|(_, g)| comes_back(job, a, x.face, g))
     })
 }
 

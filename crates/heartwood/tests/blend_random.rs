@@ -526,16 +526,13 @@ fn watch_panics() {
     }));
 }
 
-// UNFINISHED: seed 5274465 still gives a wrong body, so it is not in the list yet.
-// Rounding edges 31, 44 and 45 leaves face 8 with an outline that crosses itself,
-// where the arc 57 meets the line 60. `audit_body` finds it, the guard does not.
-
 /// Seeds that once gave a wrong body. A plain run does them as well.
-const ONCE_WRONG: [u64; 43] = [
+const ONCE_WRONG: [u64; 44] = [
     1810, 7378, 8887, 11750, 12470, 14932, 24531, 25180, 35290, 36467, 1210075, 1400528, 1402188,
     1403091, 1403447, 1404855, 1419272, 1435077, 1435885, 1441786, 1469878, 1471878, 1471909,
     1492374, 1493241, 1502866, 1599032, 1648830, 1684553, 1687838, 1840540, 1861220, 1884882,
     1885876, 1914850, 1950894, 2119569, 59188, 1010583, 1039061, 1064345, 1088872, 3059993,
+    5274465,
 ];
 
 /// Seeds of good blends that a check once refused by mistake: a slot at the end
