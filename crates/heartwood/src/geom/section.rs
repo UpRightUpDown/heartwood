@@ -223,7 +223,9 @@ impl SectionCurve {
                 let (e, f) = (p - prev, next - p);
                 let (l, m) = (e.norm(), f.norm());
                 let way = if l.min(m) > 0.0 { e * (m / l) + f * (l / m) } else { chord };
-                way.reject(a.normal(p)).try_unit().unwrap_or(chord.unit())
+                // At a pole of a free-form surface the normal can be anything.
+                let way = if free { way } else { way.reject(a.normal(p)) };
+                way.try_unit().unwrap_or(chord.unit())
             };
             nodes.push(Node { t, p, d });
         }
@@ -914,6 +916,17 @@ impl<'a> Side<'a> {
         let (n, w) = (du.cross(dv).unit(), p - q);
         (w.dot(n), n, w.norm())
     }
+    /// The normal in the end. Next to a pole the product of the derivatives is nothing
+    /// but rounding, which does no harm to the point.
+    fn settled(&self, n: Vec3) -> Vec3 {
+        let (_, du, dv) = self.at;
+        match self.s.free() {
+            Some(s) if du.norm2().min(dv.norm2()) < 1e-10 * du.norm2().max(dv.norm2()) => {
+                s.surface().normal(self.uv.x, self.uv.y)
+            }
+            _ => n,
+        }
+    }
     /// Moves the place to where `p` is in the tangent plane. False where the
     /// parameters do not span it.
     fn follow(&mut self, p: Point) -> bool {
@@ -962,5 +975,5 @@ fn slide_free(
         }
         (p, x, y) = (q, x2, y2);
     }
-    (x.2.max(y.2) < 1e4 * noise).then_some((p, x.1, y.1))
+    (x.2.max(y.2) < 1e4 * noise).then(|| (p, a.settled(x.1), b.settled(y.1)))
 }

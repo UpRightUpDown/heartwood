@@ -353,6 +353,7 @@ pub(super) fn plane_cone(f: &Frame, cone: &Surface, out: &mut Out) {
     let ends = [near, near + out.region.diagonal()].map(|v| [d1 * v - from, d2 * v - from]);
     let ends = ends.as_flattened();
     if ends.iter().all(|&h| h <= out.tol) || ends.iter().all(|&h| h >= -out.tol) {
+        out.singular.extend((from.abs() <= out.tol).then_some(apex));
         return;
     }
     if from.abs() <= 0.1 * out.tol {
