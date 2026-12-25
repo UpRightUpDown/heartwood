@@ -414,3 +414,81 @@ fn a_curve_that_refers_to_itself_is_named() {
     let solid = h.solid(&[f]);
     refused(&h.text(&[solid]), "this curve refers to itself");
 }
+
+/// An ellipse with the axes 3 along x and 2 along z around (1/2, 0, 0), as a closed
+/// spline. It starts on the right or on the left and runs upwards there.
+fn beside_the_axis(right: bool) -> impl Fn(&mut Hand) -> usize {
+    move |h| {
+        let e = if right { 3.0 } else { -3.0 };
+        let p = [
+            (e, 0.0),
+            (e, 2.0),
+            (0.0, 2.0),
+            (-e, 2.0),
+            (-e, 0.0),
+            (-e, -2.0),
+            (0.0, -2.0),
+            (e, -2.0),
+        ];
+        let ids = p.map(|(x, z)| format!("#{}", h.point([0.5 + x, 0.0, z])));
+        let w = "1.,0.7071067811865476,".repeat(4);
+        h.add(&format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({},{}),.UNSPECIFIED.,.T.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({w}1.))REPRESENTATION_ITEM(''))",
+            ids.join(","), ids[0]
+        ))
+    }
+}
+
+/// The volume of what such an ellipse sweeps out between the angles -t and t, when it
+/// turns about the z axis: pi times the integral of x^2 dz.
+fn swept(t: f64) -> f64 {
+    let (s, c) = t.sin_cos();
+    let (one, two, three) = (2.0 * s, t + s * c, 2.0 * (s - s * s * s / 3.0));
+    2.0 * PI * (0.25 * one + 3.0 * two + 9.0 * three)
+}
+
+/// The ellipse meets the axis where the cosine is -1/6, and turning it makes a round
+/// solid with a smaller one inside. The face is the one where the ellipse starts.
+#[test]
+fn a_profile_across_the_axis_gives_the_part_where_it_starts() {
+    let meets = (-1.0f64 / 6.0).acos();
+    let top = 2.0 * meets.sin();
+    let outer = swept(meets);
+    let inner = outer - swept(PI);
+    let axis = [0.0, 0.0, -top];
+    with_volume(&turned(&[(axis, &beside_the_axis(true), true)]), outer);
+    with_volume(&turned(&[(axis, &beside_the_axis(false), true)]), inner);
+    // With a flat cut at z = 0 an edge says which part it is, wherever the ellipse starts.
+    // The rims are at 3.5 and 2.5.
+    for right in [true, false] {
+        let low = [0.0; 3];
+        for (r, half) in [(3.5, 0.5 * outer), (2.5, 0.5 * inner)] {
+            let rim = [r, 0.0, 0.0];
+            let c = beside_the_axis(right);
+            // Where the normal points depends on the way in which the ellipse passes. The
+            // reader turns the shell if it has to, and says so.
+            let t = turned(&[(low, &line_3(low, rim), true), (rim, &c, true)]);
+            let import = read(t.as_bytes()).unwrap();
+            assert_eq!(import.bodies.len(), 1, "{:?}", import.warnings);
+            let got = mass(&import.bodies[0]).volume;
+            assert!((got - half).abs() < 1e-8 * half, "{right} {r}: {got} instead of {half}");
+        }
+    }
+}
+
+/// The profile of this dome ends 4e-8 mm beside the axis, which is rounding. Under
+/// x = 2 (1 - t^2) and z = 4 t - 2 t^2 lies pi times the integral of x^2 dz, which is
+/// 16 pi (1 - 1/2 - 2/3 + 2/4 + 1/5 - 1/6).
+#[test]
+fn a_dome_closes_although_its_profile_ends_beside_the_axis() {
+    for by in [0.0, 4e-8, -4e-8] {
+        let c = move |h: &mut Hand| {
+            h.spline("BEZIER_CURVE", 2, &[[2.0, 0.0, 0.0], [2.0, 0.0, 2.0], [by, 0.0, 2.0]], "")
+        };
+        let (low, rim) = ([0.0; 3], [2.0, 0.0, 0.0]);
+        let got = one(&turned(&[(rim, &c, true), (low, &line_3(low, rim), true)]));
+        let want = 16.0 * PI * (1.0 - 0.5 - 2.0 / 3.0 + 0.5 + 0.2 - 1.0 / 6.0);
+        let v = mass(&got).volume;
+        assert!((v - want).abs() < 1e-6, "{by}: {v} instead of {want}");
+    }
+}
