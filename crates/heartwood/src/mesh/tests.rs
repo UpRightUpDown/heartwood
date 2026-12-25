@@ -794,6 +794,24 @@ fn a_face_that_crosses_itself_is_reported_and_the_mesh_stays_closed() {
     assert!((m.volume() - (16.0 - PI)).abs() < 0.1);
 }
 
+/// A cut from the outline of a face to a hole ends at the closest corner of each. The
+/// step there comes from the boundary and can be longer than the others.
+#[test]
+fn cuts_to_a_hole_are_as_close_to_the_surface_as_all_edges() {
+    let ring = torus(&Frame::from_zx(vec3(-0.2, 1.0, -0.04), vec3(-0.625, 0.166, -0.339), Vec3::Y), 1.658, 0.816);
+    let rod = cylinder(&Frame::from_zx(vec3(-0.483, 1.106, 0.873), vec3(1.65, 0.778, 0.664), -Vec3::X), 1.653, 1.0);
+    let ball = sphere(&Frame::WORLD, 1.0);
+    let hole = cylinder(&Frame::from_zx(vec3(0.3, 0.2, -2.0), vec3(0.1, 0.2, 1.0), Vec3::X), 0.3, 4.0);
+    for (a, b) in [(&ring, &rod), (&ball, &hole)] {
+        let b = crate::boolean::subtract(a, b).unwrap();
+        for k in 0..60 {
+            let chord = 0.02 * crate::math::powi(0.87, k);
+            let m = mesh(&b, &opt(chord));
+            assert!(m.bad_faces.is_empty() && m.deviation <= chord * (1.0 + 1e-9), "{} for {chord}", m.deviation / chord);
+        }
+    }
+}
+
 /// Bodies with every kind of face, exact and in free form.
 fn all_kinds() -> Vec<(&'static str, Body)> {
     let f = tilted();

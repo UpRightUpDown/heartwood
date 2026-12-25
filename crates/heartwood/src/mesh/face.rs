@@ -837,6 +837,12 @@ impl Cutter for Sheet<'_, '_> {
     fn room(&mut self, n: usize) -> Result<(), Tangled> {
         self.part.room(n)
     }
+    /// The points along a cut stay as they are when the triangles beside it are
+    /// improved, so it needs some room below the limit. Its steps are short enough for
+    /// that, except where it goes to a corner of the boundary.
+    fn long(&self, a: &Corner, b: &Corner) -> bool {
+        height::edge(&self.s, self.pos(a.id), self.pos(b.id)).abs() > 0.75 * self.limit
+    }
 }
 
 /// Returns whether all triangles face the right way.
