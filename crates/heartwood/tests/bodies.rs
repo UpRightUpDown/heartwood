@@ -329,3 +329,22 @@ fn shells_that_are_no_solid_and_no_void() {
     let thin = Lists::of(&block(&W, vec3(2.0, 2.0, 1e-5)));
     assert_eq!(asked(&thin), Ok(()));
 }
+
+/// The comment of `check` accepts gaps up to `tol`.
+#[test]
+#[ignore = "check accepts an edge that is up to four times the tolerance off its face"]
+fn an_edge_farther_from_its_face_than_the_tolerance() {
+    let low = cube().but(|l| frame(&mut l.faces[0].0, |f| f.o.z -= 3.9 * TOL));
+    assert!(matches!(asked(&low), Err(CheckError::EdgeOffFace(..))), "{:?}", asked(&low));
+}
+
+/// A solid may touch itself at a point, and STEP files hold such rings.
+#[test]
+#[ignore = "check refuses a ring whose hole is closed up to a point"]
+fn a_ring_whose_hole_is_a_point() {
+    let horn = Surface::Torus { f: W, major: 1.0, minor: 1.0 };
+    let b = walled_ring(&W, 3.0, 1.0, &[]).but(|l| l.faces[0].0 = horn).body();
+    let volume = heartwood::mass::mass(&b).volume;
+    assert!((volume - 2.0 * std::f64::consts::PI.powi(2)).abs() < 1e-13 * volume);
+    assert_eq!(check(&b, TOL), Ok(()));
+}
