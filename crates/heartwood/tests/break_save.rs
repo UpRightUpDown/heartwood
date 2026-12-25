@@ -380,9 +380,9 @@ fn a_table_has_as_many_chunks_as_it_needs() {
 }
 
 #[test]
-fn only_the_format_of_today_is_read() {
+fn a_format_from_the_future_is_not_read() {
     let mut f = Coin::new().raw().file();
-    for version in [2u8, 3, 255] {
+    for version in [3u8, 4, 255] {
         f[8] = version;
         assert_eq!(read(&f).err(), Some(SaveError::Newer(version as u16)));
     }
