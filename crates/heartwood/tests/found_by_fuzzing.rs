@@ -21,7 +21,7 @@ use std::time::Instant;
 /// The side of the block at x = 0 touches the inside of the ring in one point, where four
 /// edges of the union meet.
 #[test]
-#[ignore = "LoopChart::column_in in topo/chart.rs loses a crossing at a corner where four edges meet"]
+#[ignore = "LoopChart::column_in, topo/chart.rs:248: loses a crossing at a corner where four edges meet"]
 fn a_point_in_a_union_with_a_torus_is_inside() {
     let a = block(&Frame::WORLD, vec3(5.0, 2.0, 3.0));
     let b = torus(&Frame::WORLD.at(vec3(1.0, 0.5, 1.5)), 3.0, 2.0);
@@ -34,7 +34,7 @@ fn a_point_in_a_union_with_a_torus_is_inside() {
 }
 
 #[test]
-#[ignore = "plane_face in mass.rs measures all faces from one point, which is far from most of them here"]
+#[ignore = "plane_face, mass.rs:761: measures all faces from one point, which is far from them here"]
 fn the_volume_of_lumps_far_from_each_other_is_as_good_as_its_error_says() {
     let near = block(&Frame::WORLD, vec3(4.0, 3.0, 2.0));
     for far in [1e4, 1e5, 1e6, 9e6] {
@@ -47,7 +47,7 @@ fn the_volume_of_lumps_far_from_each_other_is_as_good_as_its_error_says() {
 
 /// A whole turn of this circle works.
 #[test]
-#[ignore = "revolve in sweep/revolve.rs makes one face of a tube that is pinched at the axis"]
+#[ignore = "revolve, sweep/revolve.rs:21: one face for a tube that is pinched at the axis"]
 fn part_of_a_ring_without_a_hole_is_sound() {
     let mut draw = Profile::on(Frame::WORLD);
     draw.circle(vec2(1.0, 0.0), 1.0);
@@ -60,7 +60,7 @@ fn part_of_a_ring_without_a_hole_is_sound() {
 
 /// A rod a little thicker than the tolerance, cut along its axis. An error would do.
 #[test]
-#[ignore = "sew in boolean/sew.rs gives a flat lump of two faces without any volume"]
+#[ignore = "sew, boolean/sew.rs: gives a flat lump of two faces without any volume"]
 fn half_of_a_very_thin_rod_is_a_solid_or_refused() {
     let rod = cylinder(&Frame::from_zx(Vec3::ZERO, Vec3::Y, Vec3::X), 1.000001e-7, 7.5);
     if let Ok(p) = split(&rod, Vec3::ZERO, Vec3::X) {
@@ -73,7 +73,7 @@ fn half_of_a_very_thin_rod_is_a_solid_or_refused() {
 /// Close to the origin the block takes a tenth of a millisecond, and ten times as long
 /// for each ten times that it is farther out.
 #[test]
-#[ignore = "refine in mass.rs splits rounding noise into thousands of pieces"]
+#[ignore = "refine, mass.rs:562: splits rounding noise into thousands of pieces"]
 fn the_volume_of_a_free_form_block_takes_as_long_everywhere() {
     let time = |at: f64| {
         let f = Frame::from_zx(vec3(at, at, at), vec3(0.3, 0.5, 1.0), Vec3::X);
@@ -89,7 +89,7 @@ fn the_volume_of_a_free_form_block_takes_as_long_everywhere() {
 /// Two blocks that touch along an edge, one of them turned by half a turn. The
 /// same blocks with exact faces take a tenth of a millisecond.
 #[test]
-#[ignore = "follow in intersect/pierce.rs looks for turning points in rounding noise"]
+#[ignore = "follow, intersect/pierce.rs:188: looks for turning points in rounding noise"]
 fn free_form_blocks_that_touch_along_an_edge_are_quick() {
     let back = Frame { o: Vec3::ZERO, x: -Vec3::X, y: -Vec3::Y, z: Vec3::Z };
     let a = to_nurbs(&block(&Frame::WORLD, vec3(7.5, 8.0, 1.0))).unwrap();
@@ -102,7 +102,7 @@ fn free_form_blocks_that_touch_along_an_edge_are_quick() {
 
 /// A cylinder whose two rims are half circles. An edge without vertices has to close.
 #[test]
-#[ignore = "check in topo/check.rs does not look whether an edge without vertices closes"]
+#[ignore = "check, topo/check.rs:49: does not look whether an edge without vertices closes"]
 fn a_rim_that_does_not_close_is_no_solid() {
     let whole = cylinder(&Frame::WORLD, 1.0, 2.0);
     let mut half = Body::new();
@@ -115,9 +115,11 @@ fn a_rim_that_does_not_close_is_no_solid() {
     assert!(check(&half, 1e-6).is_err());
 }
 
-/// The foot of the peg touches the ring all around its hole. The result is the peg alone.
+/// The foot of the peg touches the ring all around its hole. The face of the ring stays and
+/// gets a slit there, two loops on one circle. What lies between them counts as empty then,
+/// so the ring has no area, no volume and no inside.
 #[test]
-#[ignore = "the ring is lost: boolean/label.rs or boolean/sew.rs, for contact along the whole rim of a torus"]
+#[ignore = "Chart::side_by_gap, topo/chart.rs:962: a torus face with a slit counts as empty"]
 fn a_peg_in_the_hole_of_a_ring_does_not_swallow_the_ring() {
     let ring = torus(&Frame::WORLD, 2.0, 1.0);
     for (peg, v) in
@@ -132,9 +134,10 @@ fn a_peg_in_the_hole_of_a_ring_does_not_swallow_the_ring() {
     }
 }
 
-/// The cut goes through both poles of the ball. Planes that miss the poles work.
+/// The rim of the cut runs through both poles of the ball. The solid is right, and only its
+/// measures are wrong.
 #[test]
-#[ignore = "the halves of a free-form face that is cut through both of its poles have no area: mass.rs or topo/chart.rs"]
+#[ignore = "free_face, mass.rs:1620: an edge that runs through a pole in its middle"]
 fn half_a_free_form_ball_has_half_its_volume() {
     let ball = to_nurbs(&sphere(&Frame::WORLD, 1.0)).unwrap();
     for n in [Vec3::X, Vec3::Y] {
@@ -145,8 +148,9 @@ fn half_a_free_form_ball_has_half_its_volume() {
     }
 }
 
+/// The plane goes through the point (0, 0, 1), which is a pole.
 #[test]
-#[ignore = "to_nurbs in convert.rs, for a sphere cut by a plane that touches a point in the middle of its equator"]
+#[ignore = "free_face, mass.rs:1620: an edge that runs through a pole in its middle"]
 fn part_of_a_ball_keeps_its_volume_as_a_free_form() {
     let p = split(&sphere(&Frame::WORLD, 1.0), Vec3::X, vec3(1.0, 1.0, 1.0)).unwrap();
     for part in [p.below, p.above] {
@@ -158,7 +162,7 @@ fn part_of_a_ball_keeps_its_volume_as_a_free_form() {
 
 /// Going in and coming out take turns.
 #[test]
-#[ignore = "meet and ray in query.rs give both hits of a ray through the tip of a cone"]
+#[ignore = "ray, query.rs:158: gives both hits of a ray through the tip of a cone"]
 fn a_ray_through_the_tip_of_a_cone_comes_out_once() {
     let c = cone(&Frame::WORLD, 1.0, 0.0, 1.0);
     let hits: Vec<bool> = ray(&c, vec3(0.0, 0.0, -1.0), Vec3::Z).iter().map(|h| h.enters).collect();
@@ -167,7 +171,7 @@ fn a_ray_through_the_tip_of_a_cone_comes_out_once() {
 
 /// The hole of a ring is outside. The kernel says so, and the audit does not.
 #[test]
-#[ignore = "solid_angle in audit.rs, for a point on the axis of a torus that is not along a coordinate axis"]
+#[ignore = "solid_angle, audit.rs:153: a point on the axis of a torus that is along no coordinate axis"]
 fn the_middle_of_a_ring_is_outside_for_the_audit() {
     let axis = vec3(1.0, 1.0, 1.0);
     let ring = torus(&Frame::from_z(Vec3::ZERO, axis), 2.0, 1.0);
@@ -176,7 +180,7 @@ fn the_middle_of_a_ring_is_outside_for_the_audit() {
 }
 
 #[test]
-#[ignore = "Draw::build in sweep/draw.rs takes any finite number, also far beyond REACH"]
+#[ignore = "Draw::build, sweep/draw.rs:60: takes any finite number, also far beyond REACH"]
 fn a_profile_beyond_all_reach_is_refused() {
     let mut draw = Profile::on(Frame::WORLD);
     let far = f64::MAX;
@@ -191,7 +195,7 @@ fn a_profile_beyond_all_reach_is_refused() {
 /// known to about 3e-9 there. Its cut boundary becomes 67,526 segments with 9,012 turning
 /// points, all of them rounding, and every turning point looks at every segment.
 #[test]
-#[ignore = "torus_links in topo/chart.rs takes rounding above its constant NARROW for turning points"]
+#[ignore = "Chart::torus_links, topo/chart.rs:1154: takes rounding above NARROW for turning points"]
 fn a_small_ring_far_out_does_not_take_for_ever() {
     let ring = Frame {
         o: vec3(100000.00959083482, 0.008176724820262958, -0.008403663404434675),
