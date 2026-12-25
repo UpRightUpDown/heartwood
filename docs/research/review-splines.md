@@ -1,8 +1,29 @@
 # Review of the splines and free-form surfaces
 
-December 2026. This is a review of the branch `kernel` at commit 7e14cb7: everything in `crates/heartwood/src/geom/nurbs`, `geom/free.rs` and `math/poly.rs`. Nothing in the kernel was changed. The tests are in [`review_splines.rs`](../../crates/heartwood/tests/review_splines.rs), one ignored test for each finding, and the names in brackets below are the names of these tests. Three more tests there pass and hold what could not be broken.
+December 2026. This is a review of the branch `kernel` at commit 7e14cb7: everything in `crates/heartwood/src/geom/nurbs`, `geom/free.rs` and `math/poly.rs`. Nothing in the kernel was changed. The tests are in [`review_splines.rs`](../../crates/heartwood/tests/review_splines.rs), at least one test for each finding, and the names in brackets below are the names of these tests. The rest of this page describes the code as it was then, with its line numbers.
 
 **In short.** The formulas are right: evaluation, cones, the test of a joint, the margin and the closest point all agreed with 60 digits. The faults are in what surrounds them. Two inputs give a wrong solid without an error: a crease behind a piece with a very short range of parameters, and two sheets that differ only between the nine points that are compared. A crease made with equal control points is not seen, and a mesh of such a solid does not finish. Of 14 changes that break the code on purpose, the tests of the kernel noticed one.
+
+## What became of the findings
+
+All findings are repaired, and each repair was broken on purpose again to see that a test fails. 46 such changes were made. One of them is still not noticed: the rounding of the boxes in the gap of `closest`. No input was found that needs it, and a comment there says so.
+
+| Finding | Before | Now |
+|---|---|---|
+| 1. Crease behind a short piece | volume 3000 instead of 4000 | refused as a crease. Pieces are passed over by their length in space |
+| 2. Borders that differ between nine samples | union of 8106 mm³ | 8125 mm³. Whole nets are compared, with a bound |
+| 3. Crease from equal control points | accepted, and `mesh` did not finish | refused as a crease |
+| 4. `unify` cuts off a start | the curve starts 1 mm away | the curve stays where it is |
+| 5. Closed ends and poles depend on the size | four wrong answers in the table | `TOL` and rounding decide |
+| 6. A curve that starts at its second point | accepted | refused as `Discontinuous` |
+| 7. An interpolation misses its points | up to 87 mm at degree 15 | refused as `Tolerance` with the distance |
+| Panics in `loft`, `with_domain`, `bernstein_roots` | three | none. `with_domain` of a surface returns a `Result` |
+| Gap of `closest` 0.01 mm from a surface of 100 m | 0.01 mm | below 1e-7 mm |
+| `make_compatible`, 6,400 pieces | 172 ms | 8 ms |
+
+Two borders with the same shape and other parameters count as different, because the nets do not prove that they are the same. That costs a merge of two faces and no wrong solid.
+
+**Why `mesh` did not finish.** `Steps::walk` in `mesh/steps.rs` takes as many steps as the bend divided by the speed asks for, up to a million for each stretch. Where the speed is zero that number is infinite, so four stretches got a million points each. `Free::new` now refuses the surface that showed it, but an edge whose curve stands still for a moment can still get there. A limit that holds for every input is one step more than the length of the stretch divided by the largest distance between chord and curve, since a shorter step cannot be needed.
 
 Left out, as asked: `Free::new` decides folded from one normal, `intersect`, and `turning_points_of`.
 

@@ -1,14 +1,14 @@
-//! What a review of the splines and free-form surfaces found. Each ignored test
-//! shows one fault, and docs/research/review-splines.md says where it comes from.
-//! The other tests hold what the review could not break.
+//! What a review of the splines and free-form surfaces found, as tests from the
+//! outside. docs/research/review-splines.md says where each of them comes from.
 
 use heartwood::TOL;
 use heartwood::boolean::{Op, boolean};
-use heartwood::geom::Free;
-use heartwood::geom::nurbs::{Hom, NurbsCurve, NurbsSurface, Spacing};
+use heartwood::geom::{Free, FreeError};
+use heartwood::geom::nurbs::{Hom, NurbsCurve, NurbsError, NurbsSurface, Spacing};
 use heartwood::mass::mass;
-use heartwood::math::{Frame, Point, Vec3, poly, powf, sin_cos, vec::vec2, vec::vec3};
-use heartwood::sweep::extrude_surface;
+use heartwood::math::vec::{vec2, vec3};
+use heartwood::math::{Frame, Point, Transform, Vec3, poly, powf, powi, sin_cos};
+use heartwood::sweep::{SweepError, extrude_surface};
 use heartwood::topo::check::check;
 use std::f64::consts::TAU;
 
@@ -56,10 +56,11 @@ fn circle(z: f64, r: f64, end: f64) -> NurbsCurve {
 // Wrong solids.
 
 #[test]
-#[ignore = "a crease behind a piece with a short range of parameters is passed over, and the solid has 3000 for 4000 mm3"]
 fn a_crease_behind_a_short_piece_is_a_crease() {
     // A gable roof. The first side takes up 1e-10 of the parameters and 11 mm of space.
     let s = roof(1, vec![0.0, 0.0, 1e-10, 1.0, 1.0], &[(0.0, 0.0), (10.0, 5.0), (20.0, 0.0)]);
+    assert_eq!(s.creases(false).collect::<Vec<_>>(), [1e-10]);
+    assert_eq!(s.iso_v(0.0).corners(), [1e-10]);
     let Ok(b) = extrude_surface(&s, Vec3::Z * -10.0) else { return };
     check(&b, TOL).unwrap();
     assert!((mass(&b).volume - 4000.0).abs() < 1e-3, "{}", mass(&b).volume);
@@ -76,14 +77,46 @@ fn sheet(a: f64) -> NurbsSurface {
 }
 
 #[test]
-#[ignore = "borders that are 0.96 mm apart count as the same, because only nine points are compared"]
 fn surfaces_with_different_borders_do_not_end_together() {
     let [a, b] = [0.0, 1.0].map(|a| Free::new(&sheet(a)).unwrap());
     assert!(!a.ends_with(&b, TOL));
+    // The same control points with other weights are another surface.
+    let points: Vec<Point> = (0..9).map(|k| vec3((k % 3) as f64, (k / 3) as f64, 0.0)).collect();
+    let weighed = |w: f64| {
+        let weights = (0..9).map(|k| if k == 1 { w } else { 1.0 }).collect();
+        Free::new(&patch(2, 2, points.clone(), Some(weights))).unwrap()
+    };
+    assert!(!weighed(1.0).ends_with(&weighed(1.001), TOL));
+    assert!(weighed(1.0).ends_with(&weighed(1.0 + 1e-9), TOL));
 }
 
 #[test]
-#[ignore = "the union of two solids on one surface loses 19 of 8125 mm3 and does not pass the check"]
+fn a_surface_ends_with_itself_drawn_in_another_way() {
+    let row = [(0.0, 0.0), (3.0, 4.0), (9.0, 5.0), (12.0, 1.0)].map(|(x, z)| vec3(x, 0.0, z));
+    let weights = Some(vec![1.0, 2.0, 1.5, 1.0]);
+    let c = NurbsCurve::new(3, knots(3, &[], 1.0), row.to_vec(), weights).unwrap();
+    let wall = |c: &NurbsCurve| NurbsSurface::extrude(c, Vec3::Y, 0.0, 7.0).unwrap();
+    let plain = wall(&c);
+    let ways = [
+        plain.swapped(),
+        plain.reversed_u(),
+        plain.reversed_v().swapped(),
+        plain.reversed_u().reversed_v(),
+        wall(&c.insert_knot(0.3, 1).unwrap().insert_knot(0.7, 2).unwrap()),
+        wall(&c.elevate_degree(2).unwrap()),
+    ];
+    let own = Free::new(&plain).unwrap();
+    for (k, s) in ways.iter().enumerate() {
+        let other = Free::new(s).unwrap();
+        assert!(own.ends_with(&other, TOL) && other.ends_with(&own, TOL), "{k}");
+        let shifted = Free::new(&s.transformed(&Transform::translate(Vec3::Z * 1e-6))).unwrap();
+        assert!(!own.ends_with(&shifted, TOL), "{k}");
+    }
+    let shorter = Free::new(&plain.trimmed((0.0, 1.0), (0.0, 0.99)).unwrap()).unwrap();
+    assert!(!own.ends_with(&shorter, TOL));
+}
+
+#[test]
 fn a_union_keeps_what_only_one_of_two_sheets_has() {
     let [a, b] = [0.0, 1.0].map(|a| extrude_surface(&sheet(a), Vec3::Z * -10.0).unwrap());
     // The bulge is the integral of 800 u (1 - u) (1/2 - u) from 0 to 1/2, times 10.
@@ -95,7 +128,6 @@ fn a_union_keeps_what_only_one_of_two_sheets_has() {
 }
 
 #[test]
-#[ignore = "a corner made with three equal control points is not found, and a mesh of the solid takes minutes and gigabytes"]
 fn a_corner_from_equal_control_points_is_a_corner() {
     // The same roof with simple knots. The derivative is zero at the ridge.
     let row = [
@@ -119,7 +151,20 @@ fn a_corner_from_equal_control_points_is_a_corner() {
 }
 
 #[test]
-#[ignore = "curves are brought to one set of knots by moving their starts by 1 mm"]
+fn a_corner_behind_a_step_that_moves_nothing_is_a_corner() {
+    // Both sides of the ridge end in a level step of the length `a`. The shape
+    // turns from it within a^2 / 10 mm.
+    let ridge = |a: f64| {
+        let row = [(0.0, 0.0), (10.0 - a, 5.0), (10.0, 5.0), (10.0 + a, 5.0), (20.0, 0.0)];
+        roof(2, knots(2, &[1.0, 1.0], 2.0), &row)
+    };
+    assert_eq!(ridge(1e-4).iso_v(0.0).corners(), [1.0]);
+    assert_eq!(ridge(1e-4).creases(false).collect::<Vec<_>>(), [1.0]);
+    assert_eq!(ridge(1e-2).iso_v(0.0).corners(), [0.0; 0]);
+    assert_eq!(ridge(1e-2).creases(false).next(), None);
+}
+
+#[test]
 fn making_curves_compatible_does_not_move_them() {
     let ends = |first: Option<f64>| {
         let mut points = vec![vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(3.0, 0.0, 0.0)];
@@ -127,25 +172,37 @@ fn making_curves_compatible_does_not_move_them() {
         let inner: Vec<f64> = first.into_iter().collect();
         NurbsCurve::new(2, knots(2, &inner, 1.0), points, None).unwrap()
     };
-    let curves = [ends(Some(5e-13)), ends(Some(5e-13))];
-    let Ok(same) = NurbsCurve::make_compatible(&curves) else { return };
-    for (a, b) in curves.iter().zip(&same) {
-        assert!(a.eval(0.0).dist(b.eval(0.0)) < TOL);
+    for second in [Some(5e-13), Some(4.5e-13), None] {
+        let curves = [ends(Some(5e-13)), ends(second)];
+        let same = NurbsCurve::make_compatible(&curves).unwrap();
+        for (a, b) in curves.iter().zip(&same) {
+            for t in [0.0, 1e-6, 0.3, 1.0] {
+                assert!(a.eval(t).dist(b.eval(t)) < TOL, "{second:?} at {t}");
+            }
+        }
     }
+    // Over the domain of the first curve the knot is the start itself, and that
+    // would drop a control point.
+    let row = [vec3(0.0, 0.0, 5.0), vec3(1.0, 0.0, 5.0), vec3(3.0, 0.0, 5.0)];
+    let k = knots(2, &[], 1.0).iter().map(|k| k + 1e6).collect();
+    let far = NurbsCurve::new(2, k, row.to_vec(), None).unwrap();
+    let both = NurbsCurve::make_compatible(&[far, ends(Some(1e-12))]);
+    assert!(matches!(both, Err(NurbsError::Discontinuous { knot: 1e6 })), "{both:?}");
 }
 
 #[test]
-#[ignore = "the size of the shape decides what is closed: a gap of 2e-4 mm is, and one of 5e-8 mm is not"]
 fn ends_meet_when_they_are_closer_than_the_tolerance() {
     let large = circle(0.0, 1e5, TAU - 2e-9);
     let gap = |c: &NurbsCurve| c.eval(c.domain().0).dist(c.eval(c.domain().1));
     assert!(gap(&large) > 1000.0 * TOL && !large.is_closed());
     let small = circle(0.0, 1.0, TAU - 5e-8);
     assert!(gap(&small) < TOL && small.is_closed());
+    // A straight line has two ends, however short it is.
+    let line = NurbsCurve::line(Vec3::ZERO, Vec3::X * 5e-8, 0.0, 1.0).unwrap();
+    assert!(!line.is_closed());
 }
 
 #[test]
-#[ignore = "the size of the surface decides what is a pole: a side of 1e-5 mm is, and one of 1e-8 mm is not"]
 fn a_pole_is_a_side_shorter_than_the_tolerance() {
     let fan = |size: f64, side: f64| {
         let at = |k: usize| {
@@ -163,7 +220,6 @@ fn a_pole_is_a_side_shorter_than_the_tolerance() {
 // Panics.
 
 #[test]
-#[ignore = "index out of bounds"]
 fn a_loft_through_a_section_with_a_knot_near_its_start() {
     let section = |z: f64, first: Option<f64>| {
         let mut points = vec![vec3(0.0, 0.0, z), vec3(1.0, 2.0, z), vec3(3.0, 0.0, z)];
@@ -177,14 +233,17 @@ fn a_loft_through_a_section_with_a_knot_near_its_start() {
 }
 
 #[test]
-#[ignore = "panics in f64::clamp, where the same call on a curve is an error"]
 fn a_surface_over_an_empty_domain() {
     let s = roof(1, vec![0.0, 0.0, 0.5, 1.0, 1.0], &[(0.0, 0.0), (10.0, 5.0), (20.0, 0.0)]);
-    let _ = s.with_domain((1.0, 0.0), (0.0, 1.0));
+    for bad in [(1.0, 0.0), (1.0, 1.0), (0.0, f64::INFINITY), (f64::NAN, 1.0)] {
+        assert!(s.with_domain(bad, (0.0, 1.0)).is_err(), "{bad:?}");
+        assert!(s.with_domain((0.0, 1.0), bad).is_err(), "{bad:?}");
+    }
+    let t = s.with_domain((3.0, 5.0), (-1.0, 1.0)).unwrap();
+    assert!(t.eval(3.5, 0.0).dist(s.eval(0.25, 10.0)) < 1e-14);
 }
 
 #[test]
-#[ignore = "panics above degree 16, and loses a root when the product of two coefficients is too small for a number"]
 fn roots_of_odd_polynomials() {
     let roots = |c: &[f64]| {
         let mut out = Vec::new();
@@ -200,7 +259,6 @@ fn roots_of_odd_polynomials() {
 // Results that are off.
 
 #[test]
-#[ignore = "the search stops after 80 steps without saying so: 1.18e-7 for a root at 1.83e-7"]
 fn a_root_is_found_to_the_last_digits() {
     // -1e-13 (1 - t)^3 + 3 t^2 (1 - t) + t^3, with 60 digits.
     let root = 1.8257414694617503e-7;
@@ -211,7 +269,6 @@ fn a_root_is_found_to_the_last_digits() {
 }
 
 #[test]
-#[ignore = "solved without a check of the result: at degree 15 some curves miss their points by millimetres"]
 fn an_interpolation_passes_through_its_points_or_refuses() {
     let mut rng = Rng(0x5151);
     for degree in [3, 5, 9, 11, 15] {
@@ -237,19 +294,19 @@ fn an_interpolation_passes_through_its_points_or_refuses() {
 }
 
 #[test]
-#[ignore = "the distance from the end is taken as one minus the other one when a net is cut"]
 fn a_box_holds_its_point_with_uneven_weights() {
     let points = vec![Vec3::ZERO, vec3(1.0, 2.0, 0.0), vec3(3.0, -1.0, 0.0), vec3(4.0, 0.0, 1.0)];
     let k = vec![0.1, 0.1, 0.1, 0.1, 0.7, 0.7, 0.7, 0.7];
     let c = NurbsCurve::new(3, k, points, Some(vec![1e9, 1e9, 1e9, 1.0])).unwrap();
     for i in 1..200 {
         let t = 0.7 - 1.8e-12 * i as f64;
-        assert!(c.bbox(t, t).grow(1e-12).contains(c.eval(t)), "at {t}");
+        for (a, b) in [(t, t), (t, 0.7), (0.1, t)] {
+            assert!(c.bbox(a, b).grow(1e-12).contains(c.eval(t)), "{t} in {a} to {b}");
+        }
     }
 }
 
 #[test]
-#[ignore = "a range over the seam is cut off at the end of the domain, and the box misses points by 6.9 mm"]
 fn a_box_of_a_range_over_the_seam_holds_it() {
     let s = NurbsSurface::cylinder_patch(&Frame::WORLD, 10.0, (0.0, TAU), (0.0, 20.0)).unwrap();
     let f = Free::new(&s).unwrap();
@@ -260,7 +317,6 @@ fn a_box_of_a_range_over_the_seam_holds_it() {
 }
 
 #[test]
-#[ignore = "next to a pole the normal is extrapolated from places far away: 0.27 rad off"]
 fn a_normal_beside_a_pole_is_that_of_the_derivatives() {
     let far = (0..3).map(|i| vec3(i as f64, 1000.0, (i * i) as f64));
     let points = std::iter::repeat_n(Vec3::ZERO, 3).chain(far).collect();
@@ -274,10 +330,21 @@ fn a_normal_beside_a_pole_is_that_of_the_derivatives() {
         let off = s.normal(0.0, v).angle(want);
         assert!(off < 1e-2, "{off} at v = {v}");
     }
+    // Far from the origin the derivatives next to a pole are mostly rounding.
+    for far in [0.0, 1e3, 1e6] {
+        let f = Frame::WORLD.at(vec3(far, -far, far));
+        let half = 0.25 * TAU;
+        let ball = NurbsSurface::sphere_patch(&f, 1.0, (0.0, TAU), (-half, half)).unwrap();
+        for i in 0..=40 {
+            let v = half - powf(10.0, -0.25 * i as f64);
+            let (p, n) = (ball.eval(0.7, v), ball.normal(0.7, v));
+            let off = n.dist((p - f.o).unit());
+            assert!(off < 1e-7 + 3e-7 * far.sqrt(), "{off:e} at {i}, {far:e} away");
+        }
+    }
 }
 
 #[test]
-#[ignore = "the promised gap is as large as the distance itself on a surface of 100 m"]
 fn the_gap_of_a_closest_point_is_near_rounding() {
     let at = |k: usize| vec3((k % 3) as f64, (k / 3) as f64, 0.1 * ((k % 3) * (k / 3)) as f64);
     let k = || knots(2, &[], 1.0);
@@ -290,15 +357,29 @@ fn the_gap_of_a_closest_point_is_near_rounding() {
 }
 
 #[test]
-#[ignore = "corners and creases have two limits, 1e-6 and 1.414e-6"]
-fn a_curve_and_its_wall_bend_at_the_same_places() {
-    let row = [(0.0, 0.0), (1.0, 0.0), (2.0, 1.2e-6)];
-    let s = roof(1, vec![0.0, 0.0, 1.0, 2.0, 2.0], &row);
-    assert_eq!(s.iso_v(0.0).corners(), s.creases(false).collect::<Vec<_>>());
+fn a_closest_point_is_found_where_both_derivatives_are_almost_parallel() {
+    // A strip of 1000 mm by 1 um whose sides are 1e-6 rad apart.
+    let corners = [(0.0, 0.0), (1e3, 0.0), (1e3, 1e-3), (2e3, 1e-3)];
+    let s = patch(1, 1, corners.map(|(x, y)| vec3(x, y, 0.0)).to_vec(), None);
+    for (u, v) in [(0.3, 0.6), (0.8, 0.1), (0.5, 0.95)] {
+        let p = s.eval(u, v);
+        let uv = s.project(p + Vec3::Z * 0.01, Some(vec2(0.5, 0.5)));
+        let off = s.eval(uv.x, uv.y).dist(p);
+        assert!(off < TOL, "{off:e} at {u}, {v}");
+    }
 }
 
 #[test]
-#[ignore = "one control point is dropped without a word, and the curve starts 50 mm away"]
+fn a_curve_and_its_wall_bend_at_the_same_places() {
+    for (angle, bent) in [(1.2e-6, false), (1.6e-6, true)] {
+        let row = [(0.0, 0.0), (1.0, 0.0), (2.0, angle)];
+        let s = roof(1, vec![0.0, 0.0, 1.0, 2.0, 2.0], &row);
+        assert_eq!(s.iso_v(0.0).corners().len(), bent as usize, "{angle}");
+        assert_eq!(s.creases(false).count(), bent as usize, "{angle}");
+    }
+}
+
+#[test]
 fn a_curve_starts_at_its_first_control_point_or_is_refused() {
     let points = vec![Vec3::ZERO, vec3(0.0, 50.0, 0.0), vec3(10.0, 0.0, 0.0), vec3(20.0, 0.0, 0.0)];
     if let Ok(c) = NurbsCurve::new(2, knots(2, &[1e-15], 1.0), points, None) {
@@ -309,7 +390,6 @@ fn a_curve_starts_at_its_first_control_point_or_is_refused() {
 // An ordinary input that is refused.
 
 #[test]
-#[ignore = "refused, because the common factor of the weights of a section is not taken out"]
 fn a_loft_does_not_depend_on_a_common_factor_of_weights() {
     let ring = |k: usize, factor: f64| {
         let c = circle(5.0 * k as f64, [5.0, 8.0][k % 2], TAU);
@@ -319,11 +399,217 @@ fn a_loft_does_not_depend_on_a_common_factor_of_weights() {
     let plain = NurbsSurface::loft(&[0, 1, 2, 3].map(|k| ring(k, 1.0)), 3).unwrap();
     let other = NurbsSurface::loft(&[ring(0, 1.0), ring(1, 4.0), ring(2, 1.0), ring(3, 1.0)], 3);
     let other = other.unwrap();
+    let ruled = |f: f64| NurbsSurface::ruled(&ring(0, 1.0), &ring(1, f)).unwrap();
+    assert!(ruled(1.0).eval(1.0, 0.3).dist(ruled(4.0).eval(1.0, 0.3)) < 1e-14);
     for i in 0..=10 {
         let p = other.eval(1.0, 0.1 * i as f64);
         let uv = plain.project(p, None);
         assert!(plain.eval(uv.x, uv.y).dist(p) < 1e-9);
     }
+}
+
+// What the tests of the kernel did not notice when it was taken out.
+
+/// A patch of one degree each way over the unit square.
+fn patch(p: usize, q: usize, points: Vec<Point>, weights: Option<Vec<f64>>) -> NurbsSurface {
+    NurbsSurface::new(p, q, knots(p, &[], 1.0), knots(q, &[], 1.0), points, weights).unwrap()
+}
+
+#[test]
+fn a_cone_of_normals_allows_for_rounding_far_from_the_origin() {
+    // A flat patch of 1 um, 1 km up. Its homogeneous points are exact and all
+    // normals are z, but the points themselves are off by 1e-10 mm.
+    let mut rng = Rng(0xC0DE);
+    for k in 0..200 {
+        let weights: [f64; 4] = if k % 2 == 0 {
+            // One factor per row and one per column.
+            let [a, b, c, d] = [0; 4].map(|_| (1 + rng.pick(30)) as f64);
+            [a * c, b * c, a * d, b * d]
+        } else {
+            [0; 4].map(|_| (1 + rng.pick(900)) as f64)
+        };
+        let at = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+        let step = 2f64.powi(-10);
+        let points = at.iter().zip(weights).map(|(&(x, y), w)| {
+            [x * step * w, y * step * w, 1e6 * w, w]
+        });
+        let ends = || knots(1, &[], 1.0);
+        let s = NurbsSurface::from_homogeneous(1, 1, ends(), ends(), points.collect()).unwrap();
+        let cone = s.patch(0, 0).normal_cone();
+        let off = Vec3::Z.angle(cone.axis);
+        assert!(off <= cone.half_angle, "{weights:?}: {off:e}");
+        assert!(k % 2 == 1 || cone.half_angle < 1e-4, "{weights:?}: {}", cone.half_angle);
+    }
+}
+
+#[test]
+fn a_cone_of_normals_holds_them_for_weights_that_are_almost_a_product() {
+    let mut rng = Rng(0xBEEF);
+    for _ in 0..4000 {
+        let (p, q) = (1 + rng.pick(3), 1 + rng.pick(3));
+        let row: Vec<f64> = (0..8).map(|_| rng.decades(-0.5, 0.5)).collect();
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for j in 0..=q {
+            for i in 0..=p {
+                let flat = vec3(i as f64 / p as f64, j as f64 / q as f64, 0.0);
+                points.push(flat + rng.point(1e-4));
+                weights.push(row[i] * row[4 + j] * (1.0 + rng.range(-2.4e-4, 2.4e-4)));
+            }
+        }
+        let s = patch(p, q, points, Some(weights));
+        let cone = s.patch(0, 0).normal_cone();
+        for k in 0..100 {
+            let n = s.normal((k % 10) as f64 / 9.0, (k / 10) as f64 / 9.0);
+            assert!(n.angle(cone.axis) <= cone.half_angle + 1e-12);
+        }
+    }
+    // A bent sheet with a little sag the other way, where steps within the rows
+    // and columns alone give a cone that is too narrow by up to 1e-8.
+    for _ in 0..500 {
+        let (rise, sag) = (rng.range(0.1, 0.9), rng.decades(-4.5, -3.0));
+        let factor = [0; 6].map(|_| rng.decades(-0.3, 0.3));
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (i, j) in (0..9).map(|k| (k % 3, k / 3)) {
+            let z = if i == 1 { rise } else { 0.0 } + if j == 1 { sag } else { 0.0 };
+            points.push(vec3(i as f64, j as f64, z));
+            weights.push(factor[i] * factor[3 + j] * [1.0 - 2.4e-4, 1.0 + 2.4e-4][rng.pick(2)]);
+        }
+        let s = patch(2, 2, points, Some(weights));
+        let cone = s.patch(0, 0).normal_cone();
+        for k in 0..26 {
+            let n = s.normal((k % 2) as f64, (k / 2) as f64 / 12.0);
+            assert!(n.angle(cone.axis) <= cone.half_angle + 1e-12);
+        }
+    }
+}
+
+#[test]
+fn a_flat_sheet_is_not_pushed_along_itself() {
+    // Rounding turns such a sheet a little to either side of the motion.
+    let mut rng = Rng(0xF1A7);
+    for _ in 0..500 {
+        let (o, a, b) = (rng.point(100.0), rng.point(10.0), rng.point(10.0));
+        let s = patch(1, 1, vec![o, o + a, o + b, o + a + b], None);
+        let by = a * rng.range(-1.0, 1.0) + b * rng.range(-1.0, 1.0);
+        assert_eq!(extrude_surface(&s, by).err(), Some(SweepError::Flat));
+    }
+}
+
+#[test]
+fn a_margin_does_not_fold_between_the_places_that_are_compared() {
+    // The first step from the border at u = 0 is long at v = 0, 1/2 and 1, and
+    // short at 0.21.
+    let first = [1.0, -2.395, 4.395, 1.0];
+    let row = |j: usize| [0.0, first[j], 2.0, 3.0].map(|x| vec3(x, j as f64, 0.0));
+    let f = Free::new(&patch(3, 3, (0..4).flat_map(row).collect(), None)).unwrap();
+    let ((u0, _), (v0, v1)) = f.surface().domain();
+    assert!(u0 < f.border().0.0);
+    for i in 0..=1000 {
+        let (_, du, dv) = f.surface().d1(u0, v0 + (v1 - v0) * i as f64 / 1000.0);
+        assert!(du.cross(dv).z > 0.0, "folded at {i}");
+    }
+}
+
+#[test]
+fn a_kink_among_several_knots_close_together_is_found_once() {
+    // The ridge of the roof has two double knots, with a piece of 1e-9 mm between.
+    let ridge = |bend: f64| {
+        let (a, b) = (vec3(10.0, 0.0, 5.0), vec3(10.0 + 1e-9, 0.0, 5.0));
+        let end = vec3(20.0, 0.0, 10.0 - bend);
+        let points = vec![Vec3::ZERO, a * 0.5, a, a.lerp(b, 0.5), b, b.lerp(end, 0.5), end];
+        NurbsCurve::new(2, knots(2, &[0.4, 0.4, 0.6, 0.6], 1.0), points, None).unwrap()
+    };
+    assert_eq!(ridge(10.0).corners(), [0.4]);
+    assert_eq!(ridge(1e-3).corners(), [0.4]);
+    // The short piece itself points 0.46 rad away from its neighbours.
+    assert_eq!(ridge(0.0).corners(), [0.0; 0]);
+    let wall = |c: &NurbsCurve| NurbsSurface::extrude(c, Vec3::Y, 0.0, 20.0).unwrap();
+    assert_eq!(wall(&ridge(10.0)).creases(false).collect::<Vec<_>>(), [0.4]);
+    assert_eq!(wall(&ridge(0.0)).creases(false).next(), None);
+    assert!(Free::new(&wall(&ridge(10.0))).is_err() && Free::new(&wall(&ridge(0.0))).is_ok());
+}
+
+#[test]
+fn a_short_piece_of_a_tight_arc_is_no_kink() {
+    // Two joints that are 5e-8 mm apart on an arc with a radius of 0.02 mm. The
+    // pieces before and after differ by 2.5e-6 rad, which is what the arc bends.
+    let c = NurbsCurve::arc(&Frame::WORLD, 0.02, 0.0, 1.0).unwrap();
+    let c = c.insert_knot(0.5, 2).unwrap().insert_knot(0.5 + 2.5e-6, 2).unwrap();
+    assert_eq!(c.breaks().len(), 4);
+    assert_eq!(c.corners(), [0.0; 0]);
+}
+
+#[test]
+fn a_surface_that_is_drawn_together_in_the_middle_is_creased_there() {
+    // Two cones that touch with their tips, as one surface.
+    let line = |z: f64| vec3(z, 0.0, z);
+    let k = vec![0.0, 0.0, 1.0, 2.0, 2.0];
+    let c = NurbsCurve::new(1, k, vec![line(-1.0), line(0.0), line(1.0)], None).unwrap();
+    let s = NurbsSurface::revolve(&c, Vec3::ZERO, Vec3::Z, 0.0, TAU).unwrap();
+    assert_eq!(s.creases(true).collect::<Vec<_>>(), [1.0]);
+}
+
+#[test]
+fn a_part_over_the_seam_keeps_its_shape_when_the_ends_have_other_weights() {
+    // The weights of one quarter of a circle grow by a factor. That moves the
+    // parameters and not the shape, and the last weight is 9 times the first one.
+    let c = circle(0.0, 5.0, TAU);
+    let mut points = c.control_points().to_vec();
+    let n = points.len();
+    for (k, f) in [(n - 2, 3.0), (n - 1, 9.0)] {
+        points[k] = points[k].map(|x| x * f);
+    }
+    let c = NurbsCurve::from_homogeneous(2, c.knots().to_vec(), points).unwrap();
+    assert!(c.is_closed());
+    let (from, to) = (5.0, 5.0 + 0.5 * TAU);
+    let part = c.trimmed(from, to).unwrap();
+    for i in 0..=100 {
+        let t = from + (to - from) * i as f64 / 100.0;
+        assert!(part.eval(t).dist(c.eval(t)) < 1e-13, "at {t}");
+        assert!((part.eval(t).norm() - 5.0).abs() < 1e-13);
+    }
+}
+
+#[test]
+fn the_normal_at_a_point_where_two_rows_meet_is_that_of_the_ruling() {
+    // The surface is v^2 times a curve, so du, dv and their change are all zero
+    // at v = 0.
+    let far = [vec3(0.0, 1.0, 0.0), vec3(1.0, 1.0, 1.0), vec3(2.0, 1.0, 0.5)];
+    let points = [vec![Vec3::ZERO; 6], far.to_vec()].concat();
+    let s = patch(2, 2, points, None);
+    for i in 0..=10 {
+        let u = 0.1 * i as f64;
+        let off = s.normal(u, 0.0).dist(s.normal(u, 1.0));
+        assert!(off < 1e-6, "{off:e} at {u}");
+    }
+}
+
+#[test]
+fn roots_of_high_multiplicity_are_reported() {
+    // Bernstein coefficients of (t - r)^n: all products of n factors -r or 1 - r.
+    for (r, n) in [(0.3, 3), (0.62, 3), (0.3, 5), (0.71, 7), (0.5, 2), (0.5, 4)] {
+        let c: Vec<f64> =
+            (0..=n).map(|i| powi(1.0 - r, i as u32) * powi(-r, (n - i) as u32)).collect();
+        let mut out = Vec::new();
+        poly::bernstein_roots(&c, &mut |t| out.push(t));
+        // Rounding of 1e-16 in the value moves such a root by its n-th root.
+        let off = powf(1e-15, 1.0 / n as f64);
+        assert!(!out.is_empty() && out.iter().all(|t| (t - r).abs() < off), "{r}^{n}: {out:?}");
+    }
+}
+
+#[test]
+fn knots_far_out_have_the_digits_for_the_shape_or_are_refused() {
+    // A smooth bend of 8 mm between two straight parts, on a range of 1e-12 of the
+    // parameters. The numbers there are 1e-3 mm apart.
+    let wave = |h: f64| {
+        let row = [(0, 0), (2, 0), (5, 0), (10, 0), (10, 5), (10, 7), (10, 20)];
+        let row = row.map(|(x, z)| (x as f64, z as f64));
+        roof(2, knots(2, &[0.5, 0.5, 0.5 + h, 0.5 + h], 1.0), &row)
+    };
+    let kind = |s: &NurbsSurface| Free::new(s).err();
+    assert!(matches!(kind(&wave(1e-12)), Some(FreeError::Uneven { along_v: false, .. })));
+    assert_eq!(kind(&wave(1e-3)), None);
 }
 
 // What held.
