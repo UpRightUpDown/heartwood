@@ -97,11 +97,18 @@ pub(super) fn drawn(
             } else {
                 let mid = 0.5 * (from + t);
                 let sees = visible(mine, mid);
+                let mut here = None;
                 let beaten = laps.iter().filter(|l| l.t0 <= mid && mid <= l.t1).any(|l| {
                     let o = &scene.arcs[l.other as usize];
                     let theirs = kind(scene, l.other);
-                    let s = o.near(flat(arc.at(mid))).1;
-                    let sees_too = visible(&seen[l.other as usize], s);
+                    let sees_too = match &seen[l.other as usize][..] {
+                        // The same all along.
+                        [one] => one.visible,
+                        all => {
+                            let here = *here.get_or_insert_with(|| ends(mid));
+                            visible(all, o.near(here).1)
+                        }
+                    };
                     if !wanted(theirs, sees_too) {
                         return false;
                     }

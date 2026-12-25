@@ -3,8 +3,8 @@
 use super::eye::Eye;
 use super::rim::Path;
 use crate::TOL;
-use crate::geom::Curve;
 use crate::geom::curve::trig_turning_params;
+use crate::geom::{Curve, Surface};
 use crate::math::poly::{
     Params, find_root, find_root_to, nodes, turning_points, turning_points_of,
 };
@@ -44,7 +44,55 @@ pub(super) enum Form {
         /// Its direction, if the picture of it is straight. This is common, because a view
         /// along an axis sees many planes from the side.
         line: Option<Vec2>,
+        /// The circle that the picture of it is on, for a curve on a cylinder that is seen
+        /// along its axis.
+        disc: Option<Disc>,
+        /// The parameters at the ends, and the points there. They are asked for often, and
+        /// each takes a search.
+        span: [f64; 2],
+        tips: [Vec3; 2],
+        hull: Aabb,
     },
+}
+
+/// A circle in the picture.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Disc {
+    pub c: Vec2,
+    pub r: f64,
+    /// Whether the piece runs around it against the clock.
+    pub ccw: bool,
+}
+
+/// Whether a curve lies in a plane that stands along the view, so that its picture is
+/// straight.
+pub(super) fn from_side(path: &Path, eye: &Eye) -> bool {
+    let Path::Curve(Curve::Section(s)) = path else { return false };
+    let size = s.nodes.iter().map(|n| n.p.dist(s.nodes[0].p)).fold(0.0, f64::max);
+    [&s.a, &s.b].into_iter().any(|s| match s {
+        Surface::Plane(f) => f.z.dot(eye.w).abs() * size <= 1e-3 * TOL,
+        _ => false,
+    })
+}
+
+impl Disc {
+    /// The circle on which the picture of a curve through `p` with the direction `d` is.
+    fn below(path: &Path, eye: &Eye, p: Vec3, d: Vec3) -> Option<Disc> {
+        let Path::Curve(Curve::Section(s)) = path else { return None };
+        [&s.a, &s.b].into_iter().find_map(|s| {
+            let Surface::Cylinder { f, r } = s else { return None };
+            let (o, axis) = (eye.to(f.o), eye.dir(f.z) / eye.scale);
+            // As far as the curve is from the origin of the cylinder, the axis moves by less
+            // than a thousandth of the tolerance.
+            let far = p.dist(o) + r * eye.scale;
+            let c = flat(o);
+            let ccw = (flat(p) - c).cross(flat(d)) > 0.0;
+            (flat(axis).norm() * far <= 1e-3 * TOL).then_some(Disc { c, r: r * eye.scale, ccw })
+        })
+    }
+    fn is(&self, o: &Disc) -> bool {
+        (self.c - o.c).norm() + (self.r - o.r).abs() <= 0.1 * TOL
+    }
 }
 
 /// A piece of a line of the drawing. It has no cusp and no corner inside.
@@ -278,6 +326,9 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             .fold(0.0, f64::max);
         let line = (thick <= 1e-3 * TOL).then_some(along);
         let off = 2.0 * off + 1e-4 * thick + 1e-3 * TOL;
+        let points = look.iter().map(|l| l.0).chain([p, q]);
+        let hull = Aabb::from_points(points);
+        let step = look.windows(2).map(|w| w[0].0.dist(w[1].0)).fold(0.0, f64::max);
         let form = Form::Free {
             path: path.clone(),
             eye: *eye,
@@ -288,6 +339,11 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             cubic,
             off,
             line,
+            disc: Disc::below(path, eye, look[2].0, look[2].1),
+            span: [a, b],
+            tips: [p, q],
+            // Between two places the curve cannot go far beyond them, as it turns little.
+            hull: hull.grow(0.15 * step),
         };
         // Pieces that follow each other without a gap go on.
         if let Some(l) = out.last_mut()
@@ -337,6 +393,8 @@ impl Form {
                 let (s, k) = sin_cos(t);
                 *c + *u * k + *v * s
             }
+            Form::Free { span, tips, .. } if t == span[0] => tips[0],
+            Form::Free { span, tips, .. } if t == span[1] => tips[1],
             Form::Free { path, eye, .. } => eye.to(path.eval(t)),
         }
     }
@@ -438,19 +496,7 @@ impl Arc {
                     }
                 }
             }
-            Form::Free { .. } => {
-                let mut last = b.min;
-                let mut gap = 0.0f64;
-                for k in 0..=4 {
-                    let p = self.form.at(self.t0 + (self.t1 - self.t0) * k as f64 / 4.0);
-                    b.add(p);
-                    if k > 0 {
-                        gap = gap.max(p.dist(last));
-                    }
-                    last = p;
-                }
-                b = b.grow(0.15 * gap);
-            }
+            Form::Free { hull, .. } => b = *hull,
         }
         b.grow(TOL)
     }
@@ -470,6 +516,19 @@ impl Arc {
     /// parameter of the closest point. Lines, circles and ellipses count as a whole.
     /// Other curves go on straight beyond their ends.
     pub fn near(&self, q: Vec2) -> (f64, f64) {
+        self.near_at(q, &mut None)
+    }
+
+    /// The place of the piece closest to `q` in the picture, and the point there.
+    pub fn above(&self, q: Vec2) -> (f64, Vec3) {
+        let mut at = None;
+        let s = self.near_at(q, &mut at).1;
+        let t = s.clamp(self.t0, self.t1);
+        (t, at.filter(|_| s == t).unwrap_or_else(|| self.at(t)))
+    }
+
+    /// The same as `near`, and the point of the piece there, if it is known.
+    fn near_at(&self, q: Vec2, at: &mut Option<Vec3>) -> (f64, f64) {
         match &self.form {
             Form::Line { o, d } => {
                 let (d, w) = (flat(*d), q - flat(*o));
@@ -497,7 +556,7 @@ impl Arc {
                 let w = q - flat(*c);
                 (self.off(q), self.wrap(atan2(inv[1].dot(w), inv[0].dot(w))))
             }
-            Form::Free { ends, dirs, cubic, .. } => {
+            Form::Free { path, eye, ends, dirs, cubic, .. } => {
                 let w = q - ends[0];
                 if w.dot(dirs[0]) <= 0.0 {
                     return (dirs[0].cross(w), self.t0 + w.dot(dirs[0]));
@@ -511,19 +570,17 @@ impl Arc {
                 let (mut lo, mut hi) = (self.t0, self.t1);
                 let mut out = (0.0, t);
                 for k in 0..40 {
-                    let (p, d) = match &self.form {
-                        Form::Free { path, eye, .. } => {
-                            let (p, d) = path.d1(t);
-                            (flat(eye.to(p)), flat(eye.dir(d)))
-                        }
-                        _ => unreachable!(),
-                    };
+                    let (p, d) = path.d1(t);
+                    let (p, d) = (eye.to(p), flat(eye.dir(d)));
+                    *at = Some(p);
+                    let p = flat(p);
                     let l = d.norm();
                     let w = q - p;
                     let way = w.dot(d) / l;
                     out = (d.cross(w) / l, t);
                     // Being off by a little along the piece changes the distance by the square.
-                    if way.abs() <= 1e-12 * (1.0 + p.x.abs().max(p.y.abs())) || !way.is_finite() {
+                    let least = (1e-12 * (1.0 + p.x.abs().max(p.y.abs()))).max(1e-4 * TOL);
+                    if way.abs() <= least || !way.is_finite() {
                         break;
                     }
                     if way > 0.0 {
@@ -549,6 +606,10 @@ impl Arc {
     fn off(&self, q: Vec2) -> f64 {
         match &self.form {
             Form::Free { ends, line: Some(d), .. } => d.cross(q - ends[0]),
+            Form::Free { disc: Some(d), .. } => {
+                let out = (q - d.c).norm() - d.r;
+                if d.ccw { -out } else { out }
+            }
             Form::Round { c, inv, ccw, .. } => {
                 let w = q - flat(*c);
                 let (x, y) = (inv[0].dot(w), inv[1].dot(w));
@@ -580,6 +641,14 @@ impl Arc {
         }
         let (p, d) = bezier(cubic, foot(cubic, q));
         (d.cross(q - p) / d.norm().max(1e-300), *off)
+    }
+
+    /// Whether a point of a curve that this piece is also on lies between its ends, going by
+    /// the cubic. `e` is how far off the point can be.
+    fn beside(&self, (q, e): (Vec2, f64)) -> bool {
+        let Form::Free { ends, dirs, off, .. } = &self.form else { return false };
+        let inside = |k: usize, way: f64| (q - ends[k]).dot(dirs[k]) * way > e + 10.0 * TOL;
+        inside(0, 1.0) && inside(1, -1.0) && self.about(q).0.abs() <= e + off + TOL
     }
 
     /// About the point at `t`, and how far off it can be.
@@ -620,6 +689,33 @@ impl Arc {
         let t = wrap_angle(t, self.t0 - 1e-9);
         // A little before the start and just past the end are the same for a ring.
         if t > self.t1 && t - self.t1 > self.t0 + TAU - t { t - TAU } else { t }
+    }
+
+    /// The circle that the picture is on, if there is one.
+    fn disc(&self) -> Option<Disc> {
+        match &self.form {
+            Form::Free { disc, .. } => *disc,
+            Form::Round { c, u, v, ccw, .. } => {
+                let (u, v) = (flat(*u), flat(*v));
+                let r = u.norm();
+                let even = (v.norm() - r).abs() <= 1e-3 * TOL && u.dot(v).abs() <= 1e-3 * TOL * r;
+                even.then_some(Disc { c: flat(*c), r, ccw: *ccw })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the pictures of both pieces are on one line or one circle, so that they do
+    /// nothing but share a stretch.
+    fn together(&self, o: &Arc) -> bool {
+        if let (Some(a), Some(b)) = (self.disc(), o.disc()) {
+            return a.is(&b);
+        }
+        let Form::Free { line: Some(_), ends, .. } = &self.form else { return false };
+        if !o.form.is_straight() && !matches!(o.form, Form::Free { line: Some(_), .. }) {
+            return false;
+        }
+        ends.iter().all(|p| o.off(*p).abs() <= 0.1 * TOL)
     }
 
     fn is_round(&self) -> bool {
@@ -831,7 +927,8 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
         }
         _ => false,
     };
-    if steady && !hides || matches!(a.form, Form::Free { .. }) && a.aside(b) {
+    let together = !steady && a.together(b);
+    if steady && !hides || !together && matches!(a.form, Form::Free { .. }) && a.aside(b) {
         return;
     }
     let ends = |x: &Arc| {
@@ -883,7 +980,7 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
     }
     let g = |t: f64| b.off(flat(a.at(t)));
     let mut turning = Params::new();
-    if !steady {
+    if !steady && !together {
         // Two pieces that turn little and agree in several places run together. This is
         // common, and following their distance would take long.
         cuts.sort_unstable_by(f64::total_cmp);
@@ -901,7 +998,8 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
     cuts.extend(turning.iter().copied().filter(|t| *t > a.t0 && *t < a.t1));
     cuts.push(a.t1);
     cuts.sort_unstable_by(f64::total_cmp);
-    let values: SmallVec<[f64; 24]> = cuts.iter().map(|t| g(*t)).collect();
+    let values: SmallVec<[f64; 24]> =
+        cuts.iter().map(|t| if together { 0.0 } else { g(*t) }).collect();
     // A stretch on the other piece, as far as it is known.
     let mut run: Option<(f64, f64)> = None;
     for k in 1..cuts.len() {
@@ -910,6 +1008,13 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
             continue;
         }
         let mid = 0.5 * (t0 + t1);
+        if together && b.beside(a.about_at(mid)) {
+            run = match run {
+                Some((x, y)) if y == t0 => Some((x, t1)),
+                _ => Some((t0, t1)),
+            };
+            continue;
+        }
         if g0.abs() <= TOL && g1.abs() <= TOL {
             let (d, s) = b.near(flat(a.at(mid)));
             if d.abs() <= TOL && s >= b.t0 && s <= b.t1 {
@@ -1051,15 +1156,28 @@ fn lap(arcs: &[Arc], i: u32, j: u32, t0: f64, t1: f64, out: &mut Found) {
         return;
     }
     let mid = 0.5 * (t0 + t1);
-    let turned = a.form.way(mid).dot(b.form.way(on(mid))) < 0.0;
-    let gap = |t: f64| b.at(on(t)).z - a.at(t).z;
+    let turned = match (a.disc(), b.disc()) {
+        (Some(x), Some(y)) => x.ccw != y.ccw,
+        _ => a.form.way(mid).dot(b.form.way(on(mid))) < 0.0,
+    };
+    let gap = |t: f64| {
+        let p = a.at(t);
+        b.above(flat(p)).1.z - p.z
+    };
     let mut cuts: SmallVec<[f64; 8]> = SmallVec::new();
     cuts.push(t0);
     let both = matches!((&a.form, &b.form), (Form::Line { .. }, Form::Line { .. }));
     let small = 10.0 * TOL;
     // Lines that meet at a corner have the same height at one end. That is no reason to
     // follow the heights, if one line is above the other from there on.
-    let look = [0.5, 0.25, 0.75, 0.03, 0.97, 0.0, 1.0].map(|x| gap(t0 + (t1 - t0) * x));
+    let (low, high) = (b.bbox.min.z - a.bbox.max.z, b.bbox.max.z - a.bbox.min.z);
+    let look = if low > small {
+        [low; 7]
+    } else if high < -small {
+        [high; 7]
+    } else {
+        [0.5, 0.25, 0.75, 0.03, 0.97, 0.0, 1.0].map(|x| gap(t0 + (t1 - t0) * x))
+    };
     let side = look[0].signum();
     let steady =
         look[..3].iter().all(|h| h * side > small) && look[3..].iter().all(|h| h * side >= -small);
@@ -1087,7 +1205,7 @@ fn lap(arcs: &[Arc], i: u32, j: u32, t0: f64, t1: f64, out: &mut Found) {
         if w[1] <= w[0] {
             continue;
         }
-        let h = gap(0.5 * (w[0] + w[1]));
+        let h = if low > small || high < -small { look[0] } else { gap(0.5 * (w[0] + w[1])) };
         let above = if h > small {
             1
         } else if h < -small {

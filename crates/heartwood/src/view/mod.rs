@@ -457,6 +457,18 @@ fn shape(path: &Path, eye: &eye::Eye, form: &Form, t0: f64, t1: f64, o: Vec2, to
     match form {
         Form::Line { .. } | Form::Flat { .. } => Shape::Segment { a: at(t0), b: at(t1) },
         Form::Round { c, u, v, .. } => round(flat(*c) + o, flat(*u), flat(*v), t0, t1),
+        // The picture of a curve on a cylinder that is seen along its axis.
+        Form::Free { disc: Some(d), .. } => {
+            let center = d.c + o;
+            let [p, q] = [t0, t1].map(|t| at(t) - center);
+            let start = crate::math::wrap_angle(atan2(p.y, p.x), 0.0);
+            // A step over the start by rounding is no turn around the circle.
+            let turn = if d.ccw { p.cross(q) } else { q.cross(p) };
+            let turn = crate::math::wrap_angle(atan2(turn, p.dot(q)), 1e-3 * TOL / d.r);
+            let a1 = start + if d.ccw { turn } else { -turn };
+            Shape::Arc { center, radius: d.r, a0: start, a1 }
+        }
+        Form::Free { .. } if arc::from_side(path, eye) => Shape::Segment { a: at(t0), b: at(t1) },
         Form::Free { .. } => {
             let flat_dir = |d: Vec3| flat(eye.dir(d));
             match path {

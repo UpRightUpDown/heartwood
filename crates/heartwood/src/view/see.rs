@@ -96,8 +96,7 @@ impl Sky {
         let mut out = [0; 2];
         for l in laps.iter().filter(|l| l.t0 <= t && t <= l.t1) {
             let o = &scene.arcs[l.other as usize];
-            let s = o.near(super::flat(q)).1.clamp(o.t0, o.t1);
-            here.push((o, o.at(s).z));
+            here.push((o, o.above(super::flat(q)).1.z));
             if l.above > 0 {
                 let k = l.turned as usize;
                 out[0] += o.front[k] as i32;

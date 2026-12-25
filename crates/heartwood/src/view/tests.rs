@@ -320,3 +320,33 @@ fn a_small_closed_outline_is_not_missed() {
         assert!(contour::off(f, w, n.p) < 1e-9);
     }
 }
+
+/// The curve in which a thin rod goes into a thick one lies on both. Along the axis of one
+/// of them it is a circle in the picture, and beside it a straight line or a curve.
+#[test]
+fn curves_on_a_cylinder_are_round_along_its_axis() {
+    let thick = cylinder(&Frame::WORLD.at(vec3(0.0, 0.0, -3.0)), 2.0, 6.0);
+    let thin = cylinder(&Frame::from_zx(Vec3::ZERO, Vec3::X, Vec3::Y), 1.0, 5.0);
+    let b = crate::boolean::union(&thick, &thin).unwrap();
+    for (v, r) in [(View::TOP, 2.0), (View::RIGHT, 1.0), (View::LEFT, 1.0)] {
+        let opt = Options { smooth: false, ..Options::default() };
+        let d = draw(&[b.clone().into()], &v, &opt).unwrap();
+        let mut found = 0;
+        for l in &d.lines {
+            for x in [0.0, 1.0] {
+                assert!((d.project(d.point(l, x)) - l.shape.at(x)).norm() < 1e-9);
+            }
+            if matches!(&l.path, Path::Curve(Curve::Section(_))) {
+                let Shape::Arc { radius, .. } = l.shape else { panic!("{:?}", l.shape) };
+                assert!((radius - r).abs() < 1e-12);
+                let mid = d.project(d.point(l, 0.5));
+                assert!((mid.norm() - r).abs() < 1e-9);
+                found += 1;
+            }
+        }
+        // From above and from the right a rim of a rod lies in front of it and is drawn.
+        assert_eq!(found > 0, v.direction == View::LEFT.direction, "{v:?}");
+    }
+    let d = lines(b, &View::FRONT);
+    assert!(d.lines.iter().any(|l| matches!(l.path, Path::Curve(Curve::Section(_)))));
+}
