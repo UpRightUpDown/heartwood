@@ -9,7 +9,7 @@
 use super::body::EdgeGeom;
 use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Free, Surface};
-use crate::math::poly::{find_root, find_root_near};
+use crate::math::poly::{bernstein_roots, find_root, find_root_near};
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, vec::vec2};
 use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
@@ -431,26 +431,51 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
                 }
                 ts.clear();
                 ts.push(g.t0);
+                // Between two nodes a section curve is nearly a cubic, which may turn twice.
+                let cubic = matches!(g.curve, Curve::Section(_)) && c.s.free().is_none() && !c.swap;
+                let ends = Cell::new(None);
+                let rises = |t: f64| {
+                    if !cubic {
+                        return rises(t);
+                    }
+                    let (p, d) = g.curve.d1(t);
+                    ends.set(Some((p, d)));
+                    d.dot(c.a_dir(p))
+                };
                 let mut r0 = rises(cuts[0]);
                 let start = last.get();
+                let mut from = ends.get();
                 for w in cuts.windows(2) {
                     let r1 = rises(w[1]);
-                    if r0 * r1 < 0.0 {
-                        ts.push(match &g.curve {
-                            Curve::Section(s) if c.s.free().is_none() => {
-                                let rough = |t: f64| {
-                                    let (p, d) = s.rough(t);
-                                    d.dot(c.a_dir(p))
-                                };
-                                find_root_near(rough, rises, w[0], r0, w[1], r1)
-                            }
-                            _ => find_root(rises, w[0], r0, w[1], r1),
+                    let to = ends.get();
+                    let mut stops: SmallVec<[(f64, f64); 4]> = SmallVec::new();
+                    if let (Some(from), Some(to)) = (from, to) {
+                        between_turns(c, from, to, w[1] - w[0], |x| {
+                            let t = w[0] + (w[1] - w[0]) * x;
+                            stops.push((t, rises(t)));
                         });
                     }
-                    if w[1] < g.t1 {
-                        ts.push(w[1]);
+                    from = to;
+                    stops.push((w[1], r1));
+                    let mut t0 = w[0];
+                    for (t1, r1) in stops {
+                        if r0 * r1 < 0.0 {
+                            ts.push(match &g.curve {
+                                Curve::Section(s) if c.s.free().is_none() => {
+                                    let rough = |t: f64| {
+                                        let (p, d) = s.rough(t);
+                                        d.dot(c.a_dir(p))
+                                    };
+                                    find_root_near(rough, rises, t0, r0, t1, r1)
+                                }
+                                _ => find_root(rises, t0, r0, t1, r1),
+                            });
+                        }
+                        if t1 < g.t1 {
+                            ts.push(t1);
+                        }
+                        (t0, r0) = (t1, r1);
                     }
-                    r0 = r1;
                 }
                 last.set(start);
             }
@@ -502,6 +527,50 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         }
     }
     segs
+}
+
+/// Calls `f` with a place between any two turning points of a cubic, from 0 to 1, since
+/// the signs at its ends do not show them. `p` and `q` are the points and directions at
+/// the ends, and `h` is the way between them. The turning points are the roots of a
+/// polynomial. For the angle around an axis that is `(p - o) x p' . z`, of degree 5.
+fn between_turns(c: Coords, p: (Point, Vec3), q: (Point, Vec3), h: f64, f: impl FnMut(f64)) {
+    let fr = c.s.frame();
+    let flat = |v: Vec3| vec2(v.dot(fr.x), v.dot(fr.y));
+    let (p0, p1) = (flat(p.0 - fr.o), flat(q.0 - fr.o));
+    let (d0, d1) = (flat(p.1) * (h / 3.0), flat(q.1) * (h / 3.0));
+    let q = [p0, p0 + d0, p1 - d1, p1];
+    let way = [d0, q[2] - q[1], d1];
+    // The coefficients in Bernstein form, from the products of those of both factors.
+    let x = |i: usize, j: usize| q[i].x * way[j].y - q[i].y * way[j].x;
+    let (round, flat);
+    let poly: &[f64] = if c.s.is_plane() {
+        flat = way.map(|e| e.x);
+        &flat
+    } else {
+        round = [
+            x(0, 0),
+            0.4 * x(0, 1) + 0.6 * x(1, 0),
+            0.1 * x(0, 2) + 0.6 * x(1, 1) + 0.3 * x(2, 0),
+            0.3 * x(1, 2) + 0.6 * x(2, 1) + 0.1 * x(3, 0),
+            0.6 * x(2, 2) + 0.4 * x(3, 1),
+            x(3, 2),
+        ];
+        &round
+    };
+    // Descartes: without two changes of sign there are no two roots.
+    let mut last = 0.0;
+    let mut changes = 0;
+    for &v in poly.iter().filter(|&&v| v != 0.0) {
+        changes += (v * last < 0.0) as u32;
+        last = v;
+    }
+    if changes < 2 {
+        return;
+    }
+    let mut roots: SmallVec<[f64; 5]> = SmallVec::new();
+    bernstein_roots(poly, &mut |x| roots.push(x));
+    roots.sort_unstable_by(f64::total_cmp);
+    roots.windows(2).map(|r| 0.5 * (r[0] + r[1])).for_each(f);
 }
 
 /// The column along which a curve with the direction `d` leaves a pole at the
@@ -1208,6 +1277,19 @@ impl Chart {
             let db = angle_diff(s.b1, s.b0);
             db / (db.abs() + s.da.abs()).max(1e-300)
         };
+        // How far `r` is above `s` in a column that meets both, close to where `s` ends
+        // and `r` turns back. The slopes of whole pieces do not tell when the pieces are
+        // curved and one is longer than the other.
+        let above = |l: &LoopChart, s: &Seg, r: &Seg| {
+            let way = 0.4871 * s.da.abs().min(r.da.abs());
+            let height = |x: &Seg| {
+                let mut hits = SmallVec::new();
+                let a = s.a1 - way.copysign(s.da);
+                l.column_in(self.coords(false), a, 0, std::slice::from_ref(x), &mut hits);
+                hits.first().map(|h: &Hit| h.b)
+            };
+            Some(angle_diff(height(r)?, height(s)?)).filter(|d| *d != 0.0)
+        };
         for (lp, l) in self.loops.iter().enumerate() {
             let (lp, n) = (lp as u32, l.segs.len());
             let runs = |i: usize| l.segs[i % n].da.abs() > NARROW;
@@ -1232,6 +1314,9 @@ impl Chart {
                 let (s, r) = (&l.segs[i % n], &l.segs[j % n]);
                 if (s.da > 0.0) != (r.da > 0.0) {
                     turn += climb(r);
+                    if j == i + 1 {
+                        turn = above(l, s, r).unwrap_or(turn);
+                    }
                     let right = s.da > 0.0;
                     // Climbing, the face is on the side of smaller `u`.
                     let beyond = ((turn > 0.0) != self.sense) == right;
