@@ -384,8 +384,12 @@ fn section(
             check[1].uv = Some(f[1]);
         }
         let left = check[0].off(p).max(check[1].off(p));
-        let sine = na.cross(nb).norm();
-        let known = sine >= 1e-3 && (p - at[i]).reject(dir).norm() <= TOL.max(WORSE * off);
+        let (along, sine) = (na.cross(nb), na.cross(nb).norm());
+        // Where the two nearly touch, they may cross in quite another direction, and the
+        // curve would turn a loop to follow it.
+        let known = sine >= 1e-3
+            && along.dot(dir).abs() >= 0.9 * sine
+            && (p - at[i]).reject(dir).norm() <= TOL.max(WORSE * off);
         for (list, f) in widths.iter_mut().zip(&check) {
             list.push(width(f, p));
         }
@@ -528,6 +532,32 @@ mod tests {
                     }
                     assert!(half.dist(c.eval(0.5 * (t0 + t1))) < 1e-12, "{name}");
                 }
+            }
+        }
+    }
+
+    /// Two crossed rods of one radius meet in two ellipses that cross at the top. If one rod
+    /// is a little thicker, the curves turn away from the crossing, and an edge that comes
+    /// close to it must not turn with them.
+    #[test]
+    fn an_edge_does_not_follow_the_faces_where_they_nearly_touch() {
+        let rod = |z: Vec3, r: f64| Surface::Cylinder { f: Frame::from_z(Vec3::ZERO, z), r };
+        for left in [0.5, 0.2, 0.14, 0.1, 0.08, 0.07, 0.06, 0.05] {
+            let ts: Vec<f64> = (0..=12).map(|i| i as f64 / 12.0).collect();
+            let at = |t: f64| 0.5 + (1.5707963 - left - 0.5) * t;
+            let points: Vec<Point> =
+                ts.iter().map(|&t| vec3(at(t).cos(), at(t).sin(), at(t).cos())).collect();
+            let ends = [points[0], points[12]].map(Some);
+            let old = NurbsCurve::interpolate_at(&ts, &points, 3, (None, None)).unwrap();
+            let old = Curve::Nurbs(Arc::new(old));
+            let faces = [&rod(Vec3::Z, 1.0), &rod(Vec3::X, 1.01)];
+            let new = settle(&old, 0.0, 1.0, faces, ends, [0.2, 0.2]).unwrap();
+            for k in 0..=100 {
+                let t = new.t0 + (new.t1 - new.t0) * k as f64 / 100.0;
+                let (p, way) = (new.curve.eval(t), new.curve.tangent(t));
+                // Both go from the front down over the top, with x and z alike.
+                let old = vec3(-p.y, p.x, -p.y).unit();
+                assert!(way.dot(old) > 0.8, "{left}: {way:?} at {p:?}");
             }
         }
     }
