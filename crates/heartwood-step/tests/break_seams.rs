@@ -317,38 +317,35 @@ fn a_seam_goes_by_way_of_holes() {
     }
 }
 
-/// A rod that goes on as a cone. A hole is in the way where the rim between them starts,
-/// and more of them where the seam of the cone would like to be. So the rim gets a second
-/// vertex, and it lies before the first one.
+/// A rod that goes on as a cone. Holes are in the way where the rim between them starts and
+/// opposite, and one more on each side of the rim at the next place that is tried, which
+/// is 2.4 further on. So the rim gets two new vertices, once with the second one before
+/// the first. A round notch in the rim makes it an edge with two ends, on which the order
+/// is not the same all the way round.
 #[test]
 fn new_vertices_on_an_edge_are_in_order() {
     let w = Place::WORLD;
     let tip = union(&cylinder(&w, 4.0, 6.0), &cone(&w.at(Vec3::Z * 6.0), 4.0, 2.0, 5.0)).unwrap();
-    for other in 0..12 {
-        let a = 0.5 * other as f64;
-        let list = [
-            (0.0, 3.0, 0.5),
-            (0.0, 8.0, 0.4),
-            (std::f64::consts::PI, 8.0, 0.4),
-            (a + 0.8, 8.0, 0.3),
-            (a + 0.25, 3.0, 0.3),
-        ];
-        let near = |p: &(f64, f64, f64), q: &(f64, f64, f64)| {
-            p.1 == q.1 && (radial(p.0) - radial(q.0)).norm() < 0.35
-        };
-        let mut own: Vec<(f64, f64, f64)> = Vec::new();
-        for h in list {
-            if !own.iter().any(|o| near(o, &h)) {
-                own.push(h);
-            }
-        }
-        let t = text("tip", &holes(&tip, &own));
-        right("tip", &holes(&tip, &own), 1, 0);
-        // Together the arcs of every circle go round once.
-        assert!(
-            arcs(&t).iter().all(|a| (a - std::f64::consts::TAU).abs() < 1e-9),
-            "{:?}",
-            arcs(&t)
+    for (a, b) in [(2.4, 4.8), (4.8, 2.4)] {
+        let list = [0.0, PI].iter().flat_map(|&a| [(a, 3.0, 0.5), (a, 8.0, 0.4)]);
+        let list = list.chain([(0.0, 6.0, 0.2)]);
+        let list: Vec<_> = list.chain([(a, 3.0, 0.4), (b, 8.0, 0.3)]).collect();
+        let b = holes(&tip, &list);
+        right("tip", &b, 1, 0);
+        // Together the arcs of a circle go round once, and those of the rim as far as the
+        // notch lets them.
+        let rim = 2.0 * (PI - 0.05f64.asin());
+        let all = arcs(&text("tip", &b));
+        let is = |x: f64| all.iter().filter(|a| (*a - x).abs() < 1e-9).count();
+        assert!(is(rim) == 1 && is(2.0 * PI) + 1 == all.len(), "{all:?}");
+        // All of this in a tenth of a thousandth of the size.
+        let small = b.transformed(&Transform::scale(Vec3::ZERO, 1e-4));
+        let t = text("small", &small);
+        assert_eq!(euler(&t), 2);
+        assert!(off_faces(&t) < 1e-9);
+        assert_eq!(
+            t.matches("=VERTEX_POINT(").count(),
+            text("", &b).matches("=VERTEX_POINT(").count()
         );
     }
 }

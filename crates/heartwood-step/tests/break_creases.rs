@@ -363,45 +363,65 @@ fn creases_in_both_directions_cut_a_face_into_all_of_its_parts() {
     }
 }
 
-/// A folded wall from (-1, 0) over (0, -1/2) to (1, 0) with a hole of four corners. Those
-/// on the fold give the panel a choice of ways. The hole is in the right panel if `side`
-/// is 1, and in the left one if it is -1.
-fn pointed(hole: [(f64, f64); 4], turned: bool, side: f64, pose: Option<Transform>) -> String {
+/// A folded wall from (-1, 0) over (0, -1/2) to (1, 0) with a hole. Its corners on the fold
+/// give the panel a choice of ways. The top of the wall is at the height `top` on the fold
+/// and falls by `fall` for each step to the right. Everything is mirrored if `side` is -1.
+fn pointed(
+    hole: &[(f64, f64)],
+    [top, fall]: [f64; 2],
+    turned: bool,
+    side: f64,
+    pose: Option<Transform>,
+) -> String {
     let mut h = Hand::placed(pose);
     let mut frame = Frame::default();
     let at = |x: f64, z: f64| [x, 0.5 * x.abs() - 0.5, z];
     let behind = |x: f64, z: f64| [x, 1.0, z];
-    let hole = hole.map(|p| (p.0 * side, p.1));
+    let hole: Vec<_> = hole.iter().map(|p| (p.0 * side, p.1)).collect();
+    let tops = [-1.0, 0.0, 1.0].map(|x| top - fall * side * x);
     let mut faces = Vec::new();
     for f in [
         vec![at(-1.0, 0.0), behind(-1.0, 0.0), behind(1.0, 0.0), at(1.0, 0.0), at(0.0, 0.0)],
-        vec![at(-1.0, 2.0), at(0.0, 2.0), at(1.0, 2.0), behind(1.0, 2.0), behind(-1.0, 2.0)],
-        vec![at(-1.0, 0.0), at(-1.0, 2.0), behind(-1.0, 2.0), behind(-1.0, 0.0)],
-        vec![at(1.0, 0.0), behind(1.0, 0.0), behind(1.0, 2.0), at(1.0, 2.0)],
+        vec![
+            at(-1.0, tops[0]),
+            at(0.0, tops[1]),
+            at(1.0, tops[2]),
+            behind(1.0, tops[2]),
+            behind(-1.0, tops[0]),
+        ],
+        vec![at(-1.0, 0.0), at(-1.0, tops[0]), behind(-1.0, tops[0]), behind(-1.0, 0.0)],
+        vec![at(1.0, 0.0), behind(1.0, 0.0), behind(1.0, tops[2]), at(1.0, tops[2])],
     ] {
         faces.push(frame.flat(&mut h, &f, false));
     }
     // The hole runs clockwise seen from the front if its corners run to the right.
-    let mut around = hole.to_vec();
+    let mut around = hole;
     if side < 0.0 {
         around.reverse();
     }
-    for i in 0..4 {
-        let (p, q) = (around[i], around[(i + 1) % 4]);
+    for i in 0..around.len() {
+        let (p, q) = (around[i], around[(i + 1) % around.len()]);
         let f = [at(p.0, p.1), at(q.0, q.1), behind(q.0, q.1), behind(p.0, p.1)];
         faces.push(frame.flat(&mut h, &f, false));
     }
-    let back = [behind(-1.0, 0.0), behind(-1.0, 2.0), behind(1.0, 2.0), behind(1.0, 0.0)];
+    let back = [behind(-1.0, 0.0), behind(-1.0, tops[0]), behind(1.0, tops[2]), behind(1.0, 0.0)];
     let inner: Vec<_> = around.iter().map(|p| behind(p.0, p.1)).collect();
     faces.push(frame.with_hole(&mut h, &back, &inner, false));
-    let front =
-        [at(-1.0, 0.0), at(0.0, 0.0), at(1.0, 0.0), at(1.0, 2.0), at(0.0, 2.0), at(-1.0, 2.0)];
+    let front = [
+        at(-1.0, 0.0),
+        at(0.0, 0.0),
+        at(1.0, 0.0),
+        at(1.0, tops[2]),
+        at(0.0, tops[1]),
+        at(-1.0, tops[0]),
+    ];
     let inner: Vec<_> = around.iter().rev().map(|p| at(p.0, p.1)).collect();
     let l = [&front[..], &inner[..]].map(|l| {
         let uses = frame.around(&mut h, l);
         h.bound(&uses)
     });
-    let mut rows: Vec<_> = [-1.0, 0.0, 1.0].iter().map(|&x| vec![at(x, 0.0), at(x, 2.0)]).collect();
+    let mut rows: Vec<_> =
+        [-1.0, 0.0, 1.0].iter().map(|&x| vec![at(x, 0.0), at(x, top + fall)]).collect();
     if turned {
         rows.reverse();
     }
@@ -422,11 +442,33 @@ fn a_hole_may_touch_a_crease_with_its_corners() {
         for turned in [false, true] {
             for side in [1.0, -1.0] {
                 for (hole, area, faces) in [(square, 0.32, 11), (arrow, 0.2, 12)] {
-                    let text = pointed(hole, turned, side, pose);
+                    let text = pointed(&hole, [2.0, 0.0], turned, side, pose);
                     let b = with_volume(&text, 2.0 * 2.5 - area * 1.3);
                     assert_eq!(b.face_count(), faces);
                 }
             }
+        }
+    }
+}
+
+/// The middle of the hole is closer to its own sides than to the slanted top, but not by
+/// much, and its sides are looked at in many groups.
+#[test]
+fn a_crease_is_not_cut_inside_a_hole_with_many_sides() {
+    let n = 40;
+    let hole: Vec<_> = (0..n)
+        .map(|i| (i, 2.0 * PI * i as f64 / n as f64))
+        .map(|(i, a)| (if i % 20 == 0 { 0.0 } else { 0.4 * a.sin() }, 1.0 - 0.4 * a.cos()))
+        .collect();
+    // The solid is 1.5 - |x|/2 deep. The hole is made of triangles from its middle.
+    let triangle = 0.5 * 0.16 * (2.0 * PI / n as f64).sin();
+    let away = |i: usize| (hole[i].0 + hole[(i + 1) % n].0).abs() / 3.0;
+    let inside: f64 = (0..n).map(|i| triangle * (1.5 - 0.5 * away(i))).sum();
+    for turned in [false, true] {
+        for side in [1.0, -1.0] {
+            let text = pointed(&hole, [1.65, 1.0], turned, side, None);
+            let b = with_volume(&text, 1.65 * 2.5 - inside);
+            assert_eq!(b.face_count(), 7 + n);
         }
     }
 }
