@@ -443,6 +443,38 @@ fn a_section_has_an_area_and_a_drawing() {
 }
 
 #[test]
+fn a_drawing_has_visible_and_hidden_lines() {
+    let p = Place::new("drawing");
+    // From above the plate is a rectangle and a circle, and what lies below them is not
+    // drawn a second time.
+    let r = p.run("draw plate.step top.svg --view top");
+    assert_eq!((r.code, &r.err[..]), (0, "top.svg: 5 lines, 0 of them hidden\n"));
+    let picture = std::fs::read_to_string(p.0.join("top.svg")).unwrap();
+    assert!(picture.starts_with("<svg ") && picture.ends_with("</svg>\n"), "{picture}");
+    // Two file names are enough, and an assembly is drawn in its place.
+    let r = p.run("kit.step kit.dxf");
+    assert_eq!(r.code, 0, "{}", r.err);
+    let drawing = std::fs::read_to_string(p.0.join("kit.dxf")).unwrap();
+    assert!(drawing.contains("HIDDEN-SHARP") && drawing.trim_end().ends_with("EOF"));
+    let front = p.run("draw pin.step -o front.svg --view 0,1,0 --up 0,0,1");
+    assert_eq!(&front.err[..], "front.svg: 4 lines, 0 of them hidden\n");
+    let slanted = |more: &str| p.run(&format!("draw pin.step pin.svg {more}")).err;
+    assert_eq!(slanted(""), "pin.svg: 5 lines, 1 of them hidden\n");
+    assert_eq!(slanted("--visible --sharp"), "pin.svg: 4 lines, 0 of them hidden\n");
+    for (line, words) in [
+        ("draw plate.step", "an input file and a drawing"),
+        ("draw plate.step a.png", ".svg or .dxf"),
+        ("draw plate.step a.svg --view above", "must be like"),
+        ("draw plate.step a.svg --view 0,0,0", "direction"),
+        ("missing.step a.svg", "missing.step: "),
+    ] {
+        let r = p.run(line);
+        assert!(r.code == 2 && r.err.contains(words), "{line}: {}", r.err);
+    }
+    assert!(!p.exists("a.svg"));
+}
+
+#[test]
 fn results_keep_their_names() {
     let p = Place::new("names");
     for (line, want) in [
@@ -572,7 +604,7 @@ fn help_names_every_option() {
     let r = p.run("help");
     assert_eq!((r.code, &r.err[..]), (0, ""));
     for command in
-        ["info", "check", "convert", "versions", "distance", "clash", "section", "boolean"]
+        ["info", "check", "convert", "versions", "distance", "clash", "section", "draw", "boolean"]
     {
         assert!(r.text.contains(&format!("heartwood {command} ")));
         let help = p.run(&format!("help {command}")).text;

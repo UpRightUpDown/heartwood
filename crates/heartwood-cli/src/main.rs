@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod arguments;
+mod drawing;
 mod report;
 mod svg;
 
@@ -182,6 +183,14 @@ const COMMANDS: &[Command] = &[
         run: cut,
     },
     Command {
+        name: "draw",
+        form: "FILE DRAWING",
+        help: "Draws the solids of a file as visible and hidden lines, into an SVG or a DXF file.\n\
+               `heartwood part.step drawing.svg` means the same.",
+        options: &[drawing::OPTIONS, &[RESULT, VERSION]],
+        run: drawing::draw,
+    },
+    Command {
         name: "boolean",
         form: "OPERATION FILE FILE... -o OUTPUT",
         help: "Combines files. OPERATION is one of these:\n\
@@ -239,6 +248,12 @@ fn start(args: Vec<String>) -> Outcome {
             return print(concat!("heartwood ", env!("CARGO_PKG_VERSION"), "\n"));
         }
         _ => {}
+    }
+    // Two files say enough when the second one can only be a drawing.
+    let drawn = find(&first).is_err() && rest.first().is_some_and(|to| drawing::kind(to).is_some());
+    if drawn {
+        let all = std::iter::once(first).chain(rest);
+        return drawing::draw(&Arguments::parse(all, find("draw")?.options)?);
     }
     let command = find(&first)?;
     if rest.iter().take_while(|a| *a != "--").any(wants_help) {
