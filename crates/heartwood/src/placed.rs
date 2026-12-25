@@ -7,7 +7,7 @@
 
 use crate::mass::{Mass, mass};
 use crate::math::{Aabb, Transform, Vec3, vec::vec3};
-use crate::mesh::{Mesh, MeshOptions, mesh};
+use crate::mesh::{Mesh, MeshOptions, TooManyPoints, mesh, mesh_within};
 use crate::topo::Body;
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
@@ -79,11 +79,23 @@ impl Placed {
     /// To draw many copies, make one mesh of the [original](Self::original) instead and
     /// draw it at each place.
     pub fn mesh(&self, opt: &MeshOptions) -> Mesh {
-        if self.at == Transform::IDENTITY {
-            return mesh(&self.of, opt);
-        }
-        let opt = MeshOptions { chord: opt.chord / self.at.scale, ..*opt };
-        mesh(&self.of, &opt).transformed(&self.at)
+        self.stand(mesh(&self.of, &self.own(opt)))
+    }
+
+    /// Same as [`mesh`](Self::mesh), with an error when it would have more than `most`
+    /// points.
+    pub fn mesh_within(&self, opt: &MeshOptions, most: usize) -> Result<Mesh, TooManyPoints> {
+        mesh_within(&self.of, &self.own(opt), most).map(|m| self.stand(m))
+    }
+
+    /// What the options for this copy are for the body that it shares.
+    fn own(&self, opt: &MeshOptions) -> MeshOptions {
+        MeshOptions { chord: opt.chord / self.at.scale, ..*opt }
+    }
+
+    /// Moves a mesh of the shared body to where the copy stands.
+    fn stand(&self, m: Mesh) -> Mesh {
+        if self.at == Transform::IDENTITY { m } else { m.transformed(&self.at) }
     }
 
     /// The box of the body where it stands. A copy whose axes still point along those of
@@ -163,6 +175,7 @@ impl Mesh {
             triangle_normals: self.triangle_normals.iter().map(turn).collect(),
             face_of_triangle: self.face_of_triangle.clone(),
             bad_faces: self.bad_faces.clone(),
+            deviation: self.deviation * t.scale,
         }
     }
 }
@@ -225,6 +238,11 @@ mod tests {
             let copy = first.moved(&t);
             let m = copy.mesh(&opt);
             assert!(m.is_closed());
+            // The bound belongs to the size of the copy, not to that of its body.
+            assert!(m.deviation <= opt.chord * (1.0 + 1e-9) && m.deviation > 0.5 * opt.chord);
+            let n = m.positions.len();
+            assert!(copy.mesh_within(&opt, 2 * n).is_ok_and(|x| x == m));
+            assert_eq!(copy.mesh_within(&opt, n / 2), Err(TooManyPoints));
             let volume = copy.mass().volume;
             assert!((m.volume() - volume).abs() < 1e-3 * m.area(), "{} {volume}", m.volume());
             for (i, f) in m.face_of_triangle.iter().enumerate() {
