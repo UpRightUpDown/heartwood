@@ -358,9 +358,13 @@ impl Surface {
             Surface::Torus { f, major, minor } => {
                 let d = p - f.o;
                 let z = d.dot(f.z);
-                let rho2 = (d - f.z * z).norm2();
-                let g = rho2 + z * z + major * major - minor * minor;
-                (g * g - 4.0 * major * major * rho2) / (8.0 * major * major * minor)
+                let rho = (d - f.z * z).norm();
+                // The square of the usual form would lose the digits that count
+                // when the tube is thin. This is the same polynomial, as the
+                // tube times its image on the other side of the axis. It rises
+                // no faster than the distance, also when `major` is small.
+                let tube = |x: f64| x * x + z * z - minor * minor;
+                tube(rho - major) * tube(rho + major) / (8.0 * major * (major + minor) * minor)
             }
             // Not a polynomial. Callers that need one treat these apart.
             Surface::Nurbs(_) => self.dist(p),
@@ -564,6 +568,21 @@ mod tests {
             Surface::Sphere { f, r: 4.0 },
             Surface::Torus { f, major: 5.0, minor: 1.5 },
         ]
+    }
+
+    #[test]
+    fn the_torus_polynomial_is_exact_for_thin_and_fat_tubes() {
+        let f = Frame::from_zx(vec3(1.0, -2.0, 0.5), vec3(1.0, 2.0, 3.0), vec3(0.3, -1.0, 0.2));
+        for (major, minor) in [(5.0, 1.5), (20.0, 0.01), (0.05, 2.1), (1e-4, 2.1)] {
+            let s = Surface::Torus { f, major, minor };
+            for v in [0.3, 1.1, -0.9] {
+                let d = s.d2(vec2(0.7, v));
+                let n = d.du.cross(d.dv).unit();
+                assert!(s.implicit(d.p).abs() < 2e-14, "{s:?} {v}: {:e}", s.implicit(d.p));
+                let rise = s.implicit(d.p + n * 1e-6) / 1e-6;
+                assert!(rise > 0.3 && rise < 1.1, "{s:?} {v}: {rise}");
+            }
+        }
     }
 
     #[test]

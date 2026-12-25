@@ -693,8 +693,8 @@ fn refine<const N: usize>(
     refine(f, &r, rule, scale, tol, (depth + 1, steady), out, err);
 }
 
-/// Integrates over a whole edge in the direction of the fin. `peak` is a
-/// parameter where the integrand may have a narrow peak. `aim` is the target
+/// Integrates over a whole edge in the direction of the fin. `peaks` are
+/// parameters where the integrand may have a narrow peak. `aim` is the target
 /// for the error and the size that it is relative to. Where the points of an
 /// edge are not known that well the target is as low as they allow. That size
 /// is infinite for targets far above the rounding of the points.
@@ -702,7 +702,7 @@ pub(crate) fn integrate_edge<const N: usize>(
     f: &mut impl Integrand<N>,
     g: &EdgeGeom,
     fwd: bool,
-    peak: Option<f64>,
+    peaks: impl IntoIterator<Item = f64>,
     scale: &[f64; N],
     (tol, size): (f64, f64),
     out: &mut [f64; N],
@@ -729,10 +729,7 @@ pub(crate) fn integrate_edge<const N: usize>(
             }
         }
     }
-    if let Some(t) = peak
-        && t > g.t0
-        && t < g.t1
-    {
+    for t in peaks.into_iter().filter(|&t| t > g.t0 && t < g.t1) {
         let i = cuts.partition_point(|&c| c < t);
         cuts.insert(i, t);
     }

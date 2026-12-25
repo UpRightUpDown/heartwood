@@ -33,7 +33,7 @@ quarter of a cylinder away.
 [`examples/plate.c`](examples/plate.c) draws a profile, extrudes it, and saves the
 body as STEP and STL.
 
-The header has a part for each of these: primitives, booleans, holes, transforms, drawings
+The header has a part for each of these: primitives, booleans, holes, fillets and chamfers, transforms, drawings
 and sweeps, mass and questions about points and rays, distances and clashes, topology,
 choosing faces and edges, meshes, pictures, sections, STEP files, and Heartwood's own files
 with many versions of a model.

@@ -1119,6 +1119,28 @@ impl Chart {
         Some(ways > 0 || (ways == 0 && self.top().is_some() && self.top_inside()))
     }
 
+    /// How many more boundaries above a point lead out of the face than into it.
+    /// This also says something about a part of an outline, such as some holes
+    /// without the loop around them: where a loop moves, the number falls by one at
+    /// the points that go from the inside to the outside. `None` on a surface where
+    /// columns are closed, since no place there is above all boundaries.
+    pub(crate) fn ways_out(&self, p: Point) -> Option<i32> {
+        if self.closed_columns() {
+            return None;
+        }
+        let c = self.coords(false);
+        let (a, b) = c.at(p);
+        let mut hits = SmallVec::new();
+        for (i, l) in self.loops.iter().enumerate() {
+            // Around a place outside of its box a flat loop adds up to nothing.
+            if !c.s.is_plane() || l.bbox.grow(crate::TOL + l.gap).contains(p) {
+                l.column(c, a, i as u32, &mut hits);
+            }
+        }
+        let way = |h: &Hit| if self.inside_above(h.up, false) { -1 } else { 1 };
+        Some(hits.iter().filter(|h| h.b >= b).map(way).sum())
+    }
+
     /// Whether the face holds a point, on a surface that closes both ways.
     fn side_on_ring(&self, a: f64, b: f64) -> Option<bool> {
         if let Some(ans) = self.first_above(&self.column(a, false), b, false) {

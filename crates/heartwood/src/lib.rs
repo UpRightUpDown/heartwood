@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 pub mod audit;
+pub mod blend;
 pub mod boolean;
 mod bvh;
 mod cells;

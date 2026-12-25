@@ -449,6 +449,10 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
         for i in 0..=N {
             v[i] = g(a + (b - a) * xs[i]);
         }
+        // The function is not known better than its rounding, and splitting on
+        // would only chase that.
+        let size = v.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+        let err = err.max(64.0 * f64::EPSILON * size);
         let model = |x: f64| -> f64 {
             // Barycentric interpolation at Chebyshev points of the second kind.
             let (mut num, mut den) = (0.0, 0.0);
@@ -577,6 +581,21 @@ mod tests {
             n[z.len()] += 1;
         }
         assert_eq!(n, [0, 0, 0, 0, 1000, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_large_function_is_not_split_down_to_its_rounding() {
+        let calls = std::cell::Cell::new(0);
+        let g = |t: f64| {
+            calls.set(calls.get() + 1);
+            1e3 + libm::sin(t)
+        };
+        let mut out = Params::new();
+        turning_points_of(&g, 0.0, 6.0, 1e-14, &mut out);
+        assert!(calls.get() < 200, "{}", calls.get());
+        for x in [0.25, 0.75].map(|x| x * std::f64::consts::TAU) {
+            assert!(out.iter().any(|t| (t - x).abs() < 1e-4), "{x} is not in {out:?}");
+        }
     }
 
     #[test]

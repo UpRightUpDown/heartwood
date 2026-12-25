@@ -213,6 +213,17 @@ impl SectionCurve {
         best
     }
 
+    /// Whether the curve ends at `t` in a point where its surfaces touch and
+    /// open so slowly that the direction there is lost in rounding.
+    pub fn is_loose_at(&self, t: f64) -> bool {
+        let last = 2.0 * t > self.domain().1;
+        let end = &self.nodes[if last { self.nodes.len() - 1 } else { 0 }];
+        !self.closed
+            && !self.touch[last as usize]
+            && (t - end.t).abs() < 1e-6
+            && self.a.normal(end.p).cross(self.b.normal(end.p)).norm() <= 1e-6
+    }
+
     pub fn domain(&self) -> (f64, f64) {
         (0.0, self.nodes[self.nodes.len() - 1].t)
     }
@@ -641,4 +652,121 @@ fn slide_free(
         (p, x, y) = (q, x2, y2);
     }
     (x.2.max(y.2) < 1e4 * noise).then_some((p, x.1, y.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::Curve;
+    use crate::intersect::{SurfacePair, intersect_surfaces};
+    use crate::math::{Frame, sin_cos, vec::vec3};
+    use std::f64::consts::TAU;
+
+    /// The curve of Viviani: a sphere, and a cylinder of half its radius that
+    /// touches it from inside at (2, 0, 0). The half above the equator begins
+    /// and ends there.
+    fn viviani(n: usize) -> SectionCurve {
+        let a = Surface::Sphere { f: Frame::WORLD, r: 2.0 };
+        let b = Surface::Cylinder { f: Frame::WORLD.at(vec3(1.0, 0.0, 0.0)), r: 1.0 };
+        let at = |k: usize| {
+            let u = TAU * k as f64 / n as f64;
+            let ((s, c), h) = (sin_cos(u), sin_cos(0.5 * u).0);
+            vec3(1.0 + c, s, 2.0 * h)
+        };
+        let points: Vec<_> = (0..=n).map(at).collect();
+        SectionCurve::new(a, b, &points, false)
+    }
+
+    #[test]
+    fn a_curve_that_ends_where_its_surfaces_touch() {
+        let diagonal = 0.5f64.sqrt();
+        for n in [12, 40, 4000] {
+            let c = viviani(n);
+            let len = c.domain().1;
+            // The directions follow from the derivative of the curve.
+            for (t, want) in
+                [(0.0, vec3(0.0, diagonal, diagonal)), (len, vec3(0.0, diagonal, -diagonal))]
+            {
+                let (p, d) = c.d1(t);
+                assert!(p.dist(vec3(2.0, 0.0, 0.0)) < 1e-12, "{n}: {p:?}");
+                assert!((d.unit() - want).norm() < 1e-9, "{n}: {d:?}");
+            }
+            // Close to the ends, where the surfaces are almost parallel, and in
+            // between.
+            let near = (0..60).map(|k| len * 0.5f64.powi(k));
+            for t in near.clone().chain(near.map(|t| len - t)) {
+                let (p, d) = c.d1(t);
+                let off = c.a.dist(p).abs().max(c.b.dist(p).abs());
+                assert!(off < 1e-9, "{n}: {off:e} off at {t:e}");
+                // On the curve itself, not only close to both surfaces.
+                let half = (0.5 * p.z).clamp(0.0, 1.0);
+                assert!((p.x - 2.0 * (1.0 - half * half)).abs() < 1e-8, "{n}: {p:?} at {t:e}");
+                let h = 1e-5;
+                if t > h && t < len - h {
+                    let slope = (c.eval(t + h) - c.eval(t - h)) / (2.0 * h);
+                    assert!((slope - d).norm() < 1e-4, "{n}: {slope:?} {d:?} at {t:e}");
+                }
+            }
+        }
+    }
+
+    /// Two tubes of one radius that lie on the same plane. Their lines of
+    /// contact with it cross at a small angle, and the tubes touch there.
+    #[test]
+    fn tubes_that_touch_at_a_small_angle() {
+        let (r, ra, rb) = (1.25, 2.0, 4.5);
+        for angle in [0.5, 0.1, 0.03, 0.01] {
+            // The distance between the centres, from the law of cosines.
+            let (s, c) = sin_cos(angle);
+            let far = (ra * ra + rb * rb - 2.0 * ra * rb * c).sqrt();
+            let torus = |x: f64, major: f64| {
+                let f = Frame::WORLD.at(vec3(x, 0.0, r));
+                Surface::Torus { f, major, minor: r }
+            };
+            let (a, b) = (torus(0.0, ra), torus(far, rb));
+            // Where the lines of contact cross, and the way between them.
+            let y = ra * rb * s / far;
+            let x = (far * far + ra * ra - rb * rb) / (2.0 * far);
+            let p = vec3(x, y, 0.0);
+            let way = (vec3(-y, x, 0.0) / ra + vec3(-y, x - far, 0.0) / rb).unit();
+            let region = Aabb::from_points([p]).grow(2.0);
+            let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &region, 1e-7)
+            else {
+                panic!("they are different surfaces");
+            };
+            let mut seen = 0;
+            for c in &curves {
+                let Curve::Section(s) = &c.curve else { continue };
+                let len = s.domain().1;
+                for (t, h) in [(0.0, 1.0), (len, -1.0)] {
+                    let (q, d) = s.d1(t);
+                    if q.dist(p) > 1e-6 {
+                        continue;
+                    }
+                    seen += 1;
+                    assert!(!s.is_loose_at(t));
+                    // One curve leaves between the lines, the other one across.
+                    let along = d.unit().dot(way).abs();
+                    assert!(along.min((along - 1.0).abs()) < 1e-6, "{angle}: {d:?} {way:?}");
+                    for k in 2..9 {
+                        let step = 10f64.powi(-k);
+                        let turn = (s.d1(t + h * step).1 - d).norm();
+                        assert!(turn < 2.0 * step / angle + 1e-9, "{angle}: {turn:e} in {step:e}");
+                    }
+                }
+            }
+            assert!(seen >= 2, "{angle}: {seen}");
+        }
+    }
+
+    #[test]
+    fn a_touching_end_moves_with_the_curve() {
+        let c = viviani(24);
+        let m = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(0.3, -0.2, 0.4), 0.7);
+        let moved = c.transformed(&m);
+        for k in 0..=50 {
+            let t = c.domain().1 * k as f64 / 50.0;
+            assert!(moved.eval(t).dist(m.point(c.eval(t))) < 1e-11);
+        }
+    }
 }

@@ -15,8 +15,8 @@ use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
 use heartwood_capi::{
-    body::*, choose::*, direct::*, file::*, hole::*, image::*, measure::*, mesh::*, relate::*,
-    report::*, sweep::*, topology::*, view::*,
+    blend::*, body::*, choose::*, direct::*, file::*, hole::*, image::*, measure::*, mesh::*,
+    relate::*, report::*, sweep::*, topology::*, view::*,
 };
 use heartwood_capi::{hw_free, hw_last_error, hw_live_objects};
 use std::collections::BTreeMap;
@@ -437,7 +437,8 @@ fn functions() -> Vec<Entry> {
             hw_group_clashes hw_report_runs hw_tube hw_find_faces hw_find_edges
             hw_round_points hw_draw hw_picture_points hw_offset_faces hw_shell hw_move_faces;
         (_ _ _ _ _ _):
-            hw_audit_boolean hw_edge_line hw_section_line hw_report_before hw_draft;
+            hw_audit_boolean hw_edge_line hw_section_line hw_report_before hw_draft
+            hw_fillet hw_chamfer;
         (_ _ _ _ _ _ _):
             hw_ray_hits hw_report_after hw_boolean_all hw_hole;
     }
@@ -582,7 +583,7 @@ fn run(seed: u64, calls: usize) -> BTreeMap<String, (u64, usize)> {
             slowest = (time, *name, i);
         }
         *statuses.entry(name).or_default().entry(status).or_default() += 1;
-        assert!((HW_OK..=HW_ERROR_DIRECT).contains(&status), "{name} gave {status}");
+        assert!((HW_OK..=HW_ERROR_BLEND).contains(&status), "{name} gave {status}");
         if status != HW_OK {
             assert!(!last_error().is_empty());
         }

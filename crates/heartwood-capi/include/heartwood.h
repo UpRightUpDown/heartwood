@@ -130,6 +130,8 @@ typedef int32_t HwStatus;
 #define HW_ERROR_VIEW 15
 /* An offset, a shell, a draft, or a move or deletion of faces was refused. */
 #define HW_ERROR_DIRECT 16
+/* A fillet or a chamfer was refused. */
+#define HW_ERROR_BLEND 17
 
 /* HW_ABI_VERSION of the library, to compare with that of the header. */
 HW_API uint32_t hw_abi_version(void);
@@ -242,6 +244,16 @@ typedef struct HwHole {
  * in hw_boolean_all, and `report` must be NULL. */
 HW_API HwStatus hw_hole(const HwBody *body, const HwFrame *places, size_t count,
                         const HwHole *hole, HwBody **out, HwReport **report, HwBytes **notes);
+
+/* Rounds edges with one radius, or cuts them off at the same distance on both faces.
+ * Edges that go on smoothly from the given ones are taken too, because a blend cannot
+ * stop there. An edge that sticks out loses material, and an inner one gets some. What
+ * cannot be built exactly is refused with HW_ERROR_BLEND, and hw_last_error names the
+ * edge. `report` must be NULL so far. */
+HW_API HwStatus hw_fillet(const HwBody *body, const uint32_t *edges, size_t count,
+                          double radius, HwBody **out, HwReport **report);
+HW_API HwStatus hw_chamfer(const HwBody *body, const uint32_t *edges, size_t count,
+                           double distance, HwBody **out, HwReport **report);
 
 /* --------------------------------------------------------------- transforms */
 
