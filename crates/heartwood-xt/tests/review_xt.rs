@@ -389,6 +389,53 @@ fn a_solid_has_a_volume() {
     assert!(x.assembly.solids.is_empty(), "{:?}", mass(&x.assembly.solids[0].body));
 }
 
+/// The control points of a B-spline have no limit, unlike all other points. `plane_of`
+/// makes a plane of these four, whose normal is then (0, 0, 0).
+#[test]
+#[ignore = "a control point at 1e300 makes a plane without a normal, and 2 mm3 of the 24 are missing without a warning"]
+fn a_control_point_that_overflows() {
+    let mut m = Model::new(Pose::HOME);
+    m.block([1.0; 3], [3.0, 4.0, 5.0], false);
+    // The top, with the normal upwards.
+    let top = Frame::WORLD.at(vec3(0.0, 0.0, 5.0));
+    let top = NurbsSurface::plane_patch(&top, (0.0, 4.0), (0.0, 5.0)).unwrap();
+    let top = b_surface(&mut m, &top);
+    m.shells[0].1[1].surface = top;
+    let mut d = m.finish();
+    has_volume(&d, 24.0, 1e-12);
+    d.nodes.iter_mut().find(|n| n.kind == 45).unwrap().values[2] = F(1e300);
+    let x = read(&d.text()).unwrap();
+    if let Some(s) = x.assembly.solids.first() {
+        assert!((mass(&s.body).volume / 24.0 - 1.0).abs() < 1e-9, "{:?}", mass(&s.body));
+    }
+}
+
+#[test]
+#[ignore = "one point of a hollow decides that it lies in its solid, so a ball that sticks out passes"]
+fn a_hollow_that_sticks_out() {
+    let mut m = Model::new(Pose::HOME);
+    m.block([0.0; 3], [9.0; 3], false);
+    m.shells.push((0, Vec::new()));
+    let s = m.shape(53, vec![V([4.5e-3, 4.5e-3, 1e-3]), F(2e-3), V(Z), V(X)]);
+    m.face(s, false, vec![]);
+    let x = read(&m.finish().text()).unwrap();
+    assert!(x.assembly.solids.is_empty(), "{:?}", audit_body(&x.assembly.solids[0].body));
+}
+
+/// A ball of radius 5 without a smaller one of radius 3 whose centre lies 4 mm to the side,
+/// both as splines. The poles of the smaller ball, 3 mm above and below its centre, lie on
+/// the rim between the two. This is a fault of the kernel, and STEP files have it too.
+#[test]
+#[ignore = "a face whose rim runs through the pole of its spline has an area of zero, and the volume is 4% off"]
+fn a_rim_through_the_poles_of_a_spline() {
+    let (big, small) = (p::sphere(&Frame::WORLD, 5.0), p::sphere(&Frame::WORLD.at(vec3(4.0, 0.0, 0.0)), 3.0));
+    let b = boolean(&big, &small, Op::Subtract).unwrap();
+    // The rim lies at x = 4, so half of the smaller ball and a cap of height 1 are gone.
+    let want = 500.0 / 3.0 * PI - 18.0 * PI - PI * 14.0 / 3.0;
+    assert!((mass(&b).volume / want - 1.0).abs() < 1e-12);
+    has_volume(&export(&as_splines(&b, 1.0), &PLAIN, &mut Rng::new(1)), want, 1e-9);
+}
+
 // Refusals of ordinary files.
 
 /// Writes a file with one user field of a whole number behind every node.

@@ -12,7 +12,8 @@ use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::face_mass;
 use heartwood::math::{Frame, Point, Vec3};
-use heartwood::topo::FaceId;
+use heartwood::topo::{EdgeId, Face, FaceId, Fin, VertId};
+use std::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, HashMap};
 
 /// What to leave to chance.
@@ -173,7 +174,7 @@ pub fn between(x: &mut Model, sides: [u32; 2], points: &[Point], ring: bool) -> 
     x.shape(38, vec![P(sides[0]), P(sides[1]), P(list), P(start), P(end)])
 }
 
-fn curve(x: &mut Model, b: &Body, e: heartwood::topo::EdgeId, sides: [u32; 2], st: &Style) -> u32 {
+fn curve(x: &mut Model, b: &Body, e: EdgeId, sides: [u32; 2], st: &Style) -> u32 {
     let e = b.edge(e);
     match &e.geom.curve {
         Curve::Line { o, d: along } => x.shape(30, vec![m(*o), d(*along)]),
@@ -280,7 +281,7 @@ pub fn model(b: &Body, st: &Style, r: &mut Rng) -> Model {
             let (surface, turned) = surfaces[&f];
             let face = b.face(f);
             let loops = face.loops.iter().map(|l| {
-                let fin = |u: &heartwood::topo::Fin| {
+                let fin = |u: &Fin| {
                     let (e, back) = edges[&u.edge.0];
                     (e, u.fwd != back)
                 };
@@ -355,4 +356,35 @@ pub fn word(v: &Val) -> String {
         V(v) => format!("{:e} {:e} {:e} ", v[0], v[1], v[2]),
         NoF | NoV => "?".into(),
     }
+}
+
+/// The solid with each of its balls and cylinders as a spline whose seam is at `from`.
+pub fn as_splines(b: &Body, from: f64) -> Body {
+    let bb = b.bbox();
+    let mut out = Body::new();
+    let v: Vec<_> = b.vertices().map(|(id, v)| (id, out.add_vertex(v.p))).collect();
+    let v = |x: VertId| v.iter().find(|w| w.0 == x).map_or(VertId::NONE, |w| w.1);
+    let e: Vec<_> = b.edges().map(|(id, e)| (id, out.add_edge(e.geom.clone(), e.v.map(v)))).collect();
+    let all = (from, from + TAU);
+    for (_, f) in b.faces() {
+        let s = match &f.surface {
+            Surface::Sphere { f, r } => NurbsSurface::sphere_patch(f, *r, all, (-PI / 2.0, PI / 2.0)),
+            Surface::Cylinder { f, r } => {
+                let z = f.to_local(bb.center()).z;
+                let d = bb.diagonal();
+                NurbsSurface::cylinder_patch(f, *r, all, (z - d, z + d))
+            }
+            _ => {
+                out.add_face(Face::new(f.surface.clone(), f.sense, same_loops(f, &e)));
+                continue;
+            }
+        };
+        out.add_face(Face::new(Surface::nurbs(&s.unwrap()).unwrap(), f.sense, same_loops(f, &e)));
+    }
+    out
+}
+
+fn same_loops(f: &Face, e: &[(EdgeId, EdgeId)]) -> Vec<Vec<Fin>> {
+    let new = |u: &Fin| Fin { edge: e.iter().find(|x| x.0 == u.edge).unwrap().1, fwd: u.fwd };
+    f.loops.iter().map(|l| l.iter().map(new).collect()).collect()
 }

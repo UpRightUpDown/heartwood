@@ -6,8 +6,6 @@ use super::*;
 use heartwood::geom::nurbs::Spacing;
 use heartwood::math::Aabb;
 use heartwood::math::vec::vec3;
-use heartwood::topo::EdgeId;
-use std::f64::consts::{PI, TAU};
 
 fn cs(a: f64) -> (f64, f64) {
     (a.cos(), a.sin())
