@@ -181,7 +181,26 @@
 {"case": "C22/menger2", "peak_bytes": 10715136, "kept_bytes": 1614644, "held": 10, "alone_bytes": 1635532, "mode": "1", "quick": true},
 {"case": "C22/slab", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C23/H50/build", "peak_bytes": 10199040, "kept_bytes": 665768, "held": 10, "alone_bytes": 668532, "mode": "1", "quick": true},
-{"case": "C23/H50/change", "peak_bytes": 9920512, "kept_bytes": 662720, "held": 10, "alone_bytes": 668532, "mode": "1", "quick": true}
+{"case": "C23/H50/change", "peak_bytes": 9920512, "kept_bytes": 662720, "held": 10, "alone_bytes": 668532, "mode": "1", "quick": true},
+{"case": "C23/H100/build", "peak_bytes": 18694144, "kept_bytes": 1021100, "held": 5, "alone_bytes": null, "mode": "1", "quick": true},
+{"case": "C23/H100/change", "peak_bytes": 16957440, "kept_bytes": 1017194, "held": 4, "alone_bytes": 1015246, "mode": "1", "quick": true},
+{"case": "C25/field-box", "peak_bytes": 3104768, "kept_bytes": 47701, "held": 100, "alone_bytes": 47706, "mode": "1", "quick": true},
+{"case": "C25/field-field", "peak_bytes": 7413760, "kept_bytes": 144765, "held": 100, "alone_bytes": 144770, "mode": "1", "quick": true},
+{"case": "C25/field+field", "peak_bytes": 10833920, "kept_bytes": 146965, "held": 100, "alone_bytes": 146970, "mode": "1", "quick": true},
+{"case": "C26/grid3", "peak_bytes": 5140480, "kept_bytes": 43020, "held": 12, "alone_bytes": 43193, "mode": "1", "quick": true},
+{"case": "C26/grid7x4x4", "peak_bytes": 21876736, "kept_bytes": 79482, "held": 9, "alone_bytes": 79537, "mode": "1", "quick": true},
+{"case": "C26/grid6", "peak_bytes": 39829504, "kept_bytes": 105488, "held": 3, "alone_bytes": null, "mode": "1", "quick": true},
+{"case": "C26/wall6", "peak_bytes": 10285056, "kept_bytes": 140024, "held": 10, "alone_bytes": 140073, "mode": "1", "quick": true},
+{"case": "C27/read/bracket-5", "peak_bytes": 1859584, "kept_bytes": 210873, "held": 19, "alone_bytes": 210899, "mode": "1", "quick": true},
+{"case": "C27/cut/bracket-5", "peak_bytes": 3244032, "kept_bytes": 227917, "held": 100, "alone_bytes": 228221, "mode": "1", "quick": true},
+{"case": "C27/read/bracket-6", "peak_bytes": 1859584, "kept_bytes": 190376, "held": 20, "alone_bytes": 190269, "mode": "1", "quick": true},
+{"case": "C27/cut/bracket-6", "peak_bytes": 2367488, "kept_bytes": 207461, "held": 100, "alone_bytes": 207379, "mode": "1", "quick": true},
+{"case": "C27/read/wavy-5", "peak_bytes": 4558848, "kept_bytes": 754458, "held": 29, "alone_bytes": 754589, "mode": "1", "quick": true},
+{"case": "C27/cut/wavy-5", "peak_bytes": 31711232, "kept_bytes": 605232, "held": 15, "alone_bytes": 605529, "mode": "1", "quick": true},
+{"case": "C27/read/wavy-6", "peak_bytes": 5873664, "kept_bytes": 1010512, "held": 10, "alone_bytes": 1010561, "mode": "1", "quick": true},
+{"case": "C27/cut/wavy-6", "peak_bytes": 41250816, "kept_bytes": 861088, "held": 61, "alone_bytes": 861105, "mode": "1", "quick": true},
+{"case": "C28/crossing", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }

@@ -103,11 +103,6 @@
 {"case": "C28/roof", "unsupported": true, "other_cores": 0.0, "mode": "1", "quick": true}
 ],
 "memory": [
-{"case": "C1", "held": 53, "kept_bytes": 63248, "peak_bytes": 98304, "mode": "1", "quick": true},
-{"case": "C2", "held": 81, "kept_bytes": 103056, "peak_bytes": 229376, "mode": "1", "quick": true},
-{"case": "C3", "held": 58, "kept_bytes": 118080, "peak_bytes": 491520, "mode": "1", "quick": true},
-{"case": "C4/N4/seq", "held": 4, "kept_bytes": 283328, "peak_bytes": 811008, "mode": "1", "quick": true},
-{"case": "C4/N4/multi", "held": 4, "kept_bytes": 315008, "peak_bytes": 3739648, "mode": "1", "quick": true},
 {"case": "C4/N10/seq", "held": 1, "kept_bytes": 1515776, "peak_bytes": 3878912, "mode": "1", "quick": true},
 {"case": "C4/N10/multi", "held": 1, "kept_bytes": 1724864, "peak_bytes": 22913024, "mode": "1", "quick": true},
 {"case": "C6/common", "held": 8, "kept_bytes": 151784, "peak_bytes": 401408, "mode": "1", "quick": true},
@@ -200,7 +195,12 @@
 {"case": "C27/read/wavy-6", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C27/cut/wavy-6", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C28/crossing", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true}
+{"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true},
+{"alone_bytes": 63340, "case": "C1", "held": 100, "kept_bytes": 63339, "peak_bytes": 86016, "mode": "1", "quick": true},
+{"alone_bytes": 103148, "case": "C2", "held": 100, "kept_bytes": 103147, "peak_bytes": 327680, "mode": "1", "quick": true},
+{"alone_bytes": 118172, "case": "C3", "held": 100, "kept_bytes": 118171, "peak_bytes": 475136, "mode": "1", "quick": true},
+{"alone_bytes": 283463, "case": "C4/N4/seq", "held": 26, "kept_bytes": 283413, "peak_bytes": 671744, "mode": "1", "quick": true},
+{"alone_bytes": 315084, "case": "C4/N4/multi", "held": 17, "kept_bytes": 315139, "peak_bytes": 3743744, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }
