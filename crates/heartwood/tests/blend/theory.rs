@@ -267,7 +267,7 @@ fn random_tips_of_bars_with_a_hole() {
 #[test]
 fn sizes_that_work_go_from_zero_to_a_limit() {
     let (mut made, mut bad) = (0, Vec::new());
-    let old = [10102, 109153, 115064, 117761, 123263, 128271, 132178, 140506];
+    let old = [10102, 109153, 115064, 117761, 123263, 128271, 132178, 140506, 572787];
     for seed in seeds(120, &old) {
         let mut d = Dice(Rng::new(seed));
         let b = part(&mut d);

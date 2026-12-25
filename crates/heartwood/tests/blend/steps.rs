@@ -226,6 +226,28 @@ fn two_walls_of_a_notch_that_are_both_too_narrow() {
     }
 }
 
+/// A narrow wall between an open tunnel and a ledge. The tunnel dips a little
+/// below the ledge. A chamfer with its contact past the dip once took the ledge
+/// straight across it, and so filled it.
+#[test]
+fn a_tunnel_that_dips_below_the_ledge() {
+    let p = [(0.0, 0.0), (16.0, 0.0), (16.0, 5.0), (9.5, 5.0), (9.5, 20.0), (0.0, 20.0)];
+    let b = prism(&Frame::WORLD, &p.map(|(x, y)| vec2(x, y)), 6.0);
+    let b = subtract(&b, &cylinder(&Frame::WORLD.at(vec3(6.0, 10.0, -1.0)), 5.1, 8.0)).unwrap();
+    // The other rim of the tunnel is at 13.7.
+    let is_rim = |p: Point| (p.x - 9.5).abs() < 1e-9 && p.y > 5.1 && p.y < 10.0;
+    let edge = edges_where(&b, |p| is_rim(p) && p.z > 1.0 && p.z < 5.0);
+    assert_eq!(edge.len(), 1);
+    // Along the tunnel it is 2.84 to the dip and 4.87 to its far end.
+    for (size, fits) in [(1.0, true), (2.0, true), (2.8, true), (4.0, false), (5.2, false)] {
+        match cut(&b, &edge, Chamfer::Equal(size)) {
+            Ok(c) if fits => sound(&c),
+            Err(BlendError::TooLarge { .. }) if !fits => {}
+            r => panic!("{size}: {:?}", r.map(|c| mass(&c).volume)),
+        }
+    }
+}
+
 /// The strip that covers a narrow wall goes before one that ends at the wall.
 #[test]
 fn a_narrow_wall_goes_first() {

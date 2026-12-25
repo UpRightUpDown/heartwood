@@ -389,14 +389,7 @@ impl Strip {
         };
         let (e, at) = (self.path.edge(), self.sides[side].at);
         let q = along.then(|| self.path.flat(g.start()))?;
-        let past = match self.sides[side].profile {
-            Profile::Line { .. } => (at - q).dot(unit(q - e)) > TOL,
-            Profile::Circle { c, .. } => {
-                let s = (e - c).cross(at - c).signum();
-                (e - c).cross(q - c) * s > 0.0 && (q - c).cross(at - c) * s > TOL * (q - c).norm()
-            }
-        };
-        past.then_some(q)
+        self.sides[side].profile.is_between(q, e, at).then_some(q)
     }
 
     /// The strip that takes the face `next` in the place of the wall on one
@@ -472,6 +465,14 @@ impl Strip {
             }
         };
         if (at - top.at).norm() < 10.0 * TOL {
+            return None;
+        }
+        // The face beyond grows back to the strip. Where a round side dips below
+        // that face on the way, the blend would fill the dip.
+        let edge = self.path.edge();
+        if cut.crosses([corner, at], &top.profile, [edge, top.at])
+            || cut.crosses([corner, at], &wall.profile, [edge, corner])
+        {
             return None;
         }
         s.sides[side].at = at;
@@ -665,6 +666,34 @@ impl Profile {
         }
         let w = perp(n) * h.sqrt();
         [Some(m + n * x + w), Some(m + n * x - w)]
+    }
+
+    /// Whether a point of the profile lies between two others, for arcs of less
+    /// than half a turn.
+    fn is_between(&self, q: Vec2, from: Vec2, to: Vec2) -> bool {
+        match self {
+            Profile::Line { .. } => (to - q).dot(unit(q - from)) > TOL,
+            Profile::Circle { c, .. } => {
+                let (a, b, v) = (from - *c, to - *c, q - *c);
+                let s = a.cross(b).signum();
+                a.cross(v) * s > 0.0 && v.cross(b) * s > TOL * v.norm()
+            }
+        }
+    }
+
+    /// Whether the piece between two points of this profile meets a piece of
+    /// another one. They may start in the same point. Two straight ones are not
+    /// looked at, because a straight cut through the corner that a blend takes
+    /// away leaves it through the blend.
+    fn crosses(&self, [a, b]: [Vec2; 2], other: &Profile, [c, d]: [Vec2; 2]) -> bool {
+        let hits = match (self, other) {
+            (_, Profile::Circle { c: m, r, .. }) => self.on_circle(a, *m, *r),
+            (Profile::Circle { c: m, r, .. }, _) => other.on_circle(c, *m, *r),
+            _ => return false,
+        };
+        let is_inner =
+            |q: Vec2| (q - a).norm() > TOL && self.is_between(q, a, b) && other.is_between(q, c, d);
+        hits.into_iter().flatten().any(is_inner)
     }
 
     fn length(&self) -> f64 {
