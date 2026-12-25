@@ -88,6 +88,32 @@ fn main() {
     let two = Assembly::of("two", [("a", &all[0].1), ("b", &all[4].1)]);
     write_assembly(&two, &WriteOptions { time, ..Default::default() }, &mut out).unwrap();
     put("step", "assembly", &out);
+    // Our writer never writes swept surfaces, but the reader takes them. The files for the
+    // tests of the reader have them, and what other systems write besides.
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/heartwood-step/tests/data");
+    for e in fs::read_dir(data).unwrap() {
+        let path = e.unwrap().path();
+        let bytes = fs::read(&path).unwrap();
+        if path.extension().is_some_and(|x| x == "step") && bytes.len() < 24_000 {
+            put("step", path.file_stem().unwrap().to_str().unwrap(), &bytes);
+        }
+    }
+    let round =
+        fs::read_to_string(format!("{}/corpus/step/cylinder", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let id = |name: &str| {
+        round
+            .split('#')
+            .find(|l| l.contains(&format!("={name}(")))
+            .unwrap()
+            .split('=')
+            .next()
+            .unwrap()
+    };
+    let (circle, up) = (id("CIRCLE"), id("VECTOR"));
+    let wall = round.lines().find(|l| l.contains("CYLINDRICAL_SURFACE")).unwrap();
+    let swept =
+        format!("#{}=SURFACE_OF_LINEAR_EXTRUSION('',#{circle},#{up});", id("CYLINDRICAL_SURFACE"));
+    put("step", "swept", round.replace(wall, &swept).as_bytes());
     // Two versions that share memory, and then a moved copy.
     let mut w = save::Writer::new();
     let mut file = w.add(&all[0].1, "before");

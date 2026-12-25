@@ -7,6 +7,7 @@ use crate::bytes::Source;
 use crate::findings::{note, report, show, watch};
 use heartwood::audit::{audit_body, audit_boolean};
 use heartwood::boolean::{Op, boolean, subtract_all, union_all};
+use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface, Spacing};
 use heartwood::math::vec::vec3;
 use heartwood::math::{Transform, Vec2, Vec3};
 use heartwood::mesh::{MeshOptions, edge_line};
@@ -79,7 +80,7 @@ pub fn run(data: &[u8]) {
 
 impl State<'_> {
     fn step(&mut self) {
-        let op = self.s.byte() % 32;
+        let op = self.s.byte() % 36;
         if show() {
             eprintln!("operation {op}, {} bodies", self.bodies.len());
         }
@@ -97,7 +98,11 @@ impl State<'_> {
             27 => self.split(),
             28 | 29 => self.distance(),
             30 => self.group(),
-            _ => self.saved(),
+            31 => self.saved(),
+            32 => self.slab(),
+            33 => self.curves(),
+            34 => self.many_questions(),
+            _ => self.copies(),
         }
     }
 
@@ -275,6 +280,15 @@ impl State<'_> {
             (9, _) => {
                 let o = f.to_world(vec3(s.any(), s.any(), 0.0));
                 let axis = [f.y, f.x, -f.y, f.x + f.y, s.direction()][kind];
+                // An axis along an edge of the profile, or through two of its corners.
+                let first = p.wires().next().map(|w| w.0[0]).filter(|_| s.below(3) == 0);
+                let (o, axis) = match first {
+                    Some(e) => {
+                        let d = f.dir_to_world(vec3(e.b.x - e.a.x, e.b.y - e.a.y, 0.0));
+                        (f.to_world(vec3(e.a.x, e.a.y, 0.0)), d)
+                    }
+                    None => (o, axis),
+                };
                 let angle = s.angle();
                 say(format_args!("about {o:?} along {axis:?} by {angle}"));
                 ("revolve", watch(data, "revolve", || sweep::revolve(&p, o, axis, angle)))
@@ -412,6 +426,191 @@ impl State<'_> {
                 self.fault("move changes the volume", &format!("{v} times {factor}^3 became {w}"));
             }
         }
+    }
+
+    /// A slab between a free-form surface and the same surface farther on.
+    fn slab(&mut self) {
+        let s = &mut self.s;
+        let (n, m) = (2 + s.below(4), 2 + s.below(4));
+        let degrees = (1 + s.below(4), 1 + s.below(4));
+        let how = s.below(4);
+        let points: Vec<Vec3> = (0..n * m)
+            .map(|i| vec3((i % n) as f64, (i / n) as f64, 0.125 * (s.below(25) as f64 - 12.0)))
+            .collect();
+        let by = if s.flag() { Vec3::Z * s.any() } else { s.any_point() };
+        say(format_args!(
+            "grid of {n} and {m}, degrees {degrees:?}, way {how}, by {by:?}: {points:?}"
+        ));
+        let data = self.data;
+        let line = |j: usize| {
+            NurbsCurve::interpolate(
+                &points[j * n..(j + 1) * n],
+                degrees.0.min(n - 1),
+                Spacing::Chord,
+                (None, None),
+            )
+        };
+        let surface = watch(data, "make a free-form surface", || match how {
+            0 | 1 => NurbsSurface::interpolate_grid(&points, n, degrees.0, degrees.1),
+            2 => NurbsSurface::ruled(&line(0)?, &line(m - 1)?),
+            _ => NurbsSurface::loft(&(0..m).map(line).collect::<Result<Vec<_>, _>>()?, degrees.1),
+        });
+        let Some(Ok(surface)) = surface else { return };
+        if how < 2 {
+            // The surface goes through the points.
+            let far = watch(data, "project on a surface", || {
+                let off = |p: &Vec3| {
+                    let uv = surface.project(*p, None);
+                    surface.eval(uv.x, uv.y).dist(*p)
+                };
+                points.iter().map(off).fold(0.0, f64::max)
+            });
+            if far.is_some_and(|d| !(d < 1e-6)) {
+                self.fault("a surface misses its points", &format!("by {far:?}"));
+            }
+        }
+        match watch(data, "extrude_surface", || sweep::extrude_surface(&surface, by)) {
+            Some(Ok(b)) => _ = self.keep("extrude_surface", b),
+            Some(Err(e)) => self.refused("extrude_surface", &e),
+            None => {}
+        }
+    }
+
+    /// Free-form curves through points, changed in ways that keep their shape.
+    fn curves(&mut self) {
+        let s = &mut self.s;
+        let points: Vec<Vec3> = (0..2 + s.below(8)).map(|_| s.any_point()).collect();
+        let (degree, how, t) = (s.below(8), s.below(4), s.byte() as f64 / 255.0);
+        let spacing = [Spacing::Chord, Spacing::Centripetal][s.below(2)];
+        let tolerance = [1e-2, 1e-4, 1e-6, s.any()][s.below(4)];
+        let size = points.iter().fold(0.0, |m: f64, p| m.max(p.norm()));
+        say(format_args!(
+            "curve of degree {degree}, way {how}, {spacing:?}, {tolerance}: {points:?}"
+        ));
+        let data = self.data;
+        let made = watch(data, "make a free-form curve", || match how {
+            0 => NurbsCurve::fit(&points, degree, tolerance)
+                .map(|x| (x.0, x.1.max_error + tolerance)),
+            1 => {
+                let ends = (Some(Vec3::X), Some(Vec3::Y));
+                NurbsCurve::interpolate(&points, degree, spacing, ends).map(|c| (c, 0.0))
+            }
+            _ => NurbsCurve::interpolate(&points, degree, spacing, (None, None)).map(|c| (c, 0.0)),
+        });
+        let Some(Ok((c, room))) = made else { return };
+        if !(size <= 1e4) {
+            return;
+        }
+        let room = room + 1e-7 * (1.0 + size);
+        let whole = c.domain();
+        let far = watch(data, "project on a curve", || {
+            points.iter().map(|p| c.eval(c.project(*p, None, whole)).dist(*p)).fold(0.0, f64::max)
+        });
+        if far.is_some_and(|d| !(d <= room)) {
+            self.fault("a curve misses its points", &format!("by {far:?}, and {room} is allowed"));
+        }
+        let at = whole.0 + (whole.1 - whole.0) * t;
+        let off = watch(data, "change a curve", || {
+            let same = |d: &NurbsCurve| {
+                let (a, b) = d.domain();
+                let place = |k: i32, (a, b): (f64, f64)| a + (b - a) * k as f64 / 10.0;
+                (0..=10)
+                    .map(|k| c.eval(place(k, whole)).dist(d.eval(place(k, (a, b)))))
+                    .fold(0.0, f64::max)
+            };
+            let mut off = 0.0f64;
+            for d in [
+                c.insert_knot(at, 1),
+                c.elevate_degree(1),
+                c.with_domain(2.0, 5.0),
+                Ok(c.reversed().reversed()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                off = off.max(same(&d));
+            }
+            if let Ok((a, b)) = c.split(at) {
+                off = off
+                    .max(a.eval(a.domain().1).dist(c.eval(at)))
+                    .max(b.eval(b.domain().0).dist(c.eval(at)));
+            }
+            off
+        });
+        if off.is_some_and(|d| !(d <= 1e-7 * (1.0 + size))) {
+            self.fault("a curve changes its shape", &format!("by {off:?}"));
+        }
+    }
+
+    /// Enough questions about one body that the kernel makes tables for its faces. The
+    /// answers must be those of a body that was asked only once.
+    fn many_questions(&mut self) {
+        let Some(b) = self.pick() else { return };
+        let data = self.data;
+        let mut rng = heartwood::audit::Rng::new(self.s.byte() as u64);
+        let (lo, size) = (b.bbox().min, b.bbox().size());
+        // Often in the plane of a face, where many edges are close.
+        let mut one = |i: usize| {
+            let mut p = lo + vec3(size.x * rng.unit(), size.y * rng.unit(), size.z * rng.unit());
+            if i % 3 == 0 {
+                p.z = lo.z + size.z;
+            }
+            p
+        };
+        let points: Vec<Vec3> = (0..90).map(&mut one).collect();
+        let fresh = b.transformed(&Transform::IDENTITY);
+        let all = watch(data, "contains_many", || {
+            (0..3).for_each(|_| _ = query::contains_many(&b, &points, TOL));
+            query::contains_many(&b, &points, TOL)
+        });
+        let Some(all) = all else { return };
+        for (i, p) in points.iter().enumerate().step_by(11) {
+            let one = watch(data, "contains", || query::contains(&fresh, *p, TOL));
+            let side = |s: query::Side| std::mem::discriminant(&s);
+            if one.is_some_and(|x| side(x) != side(all[i])) {
+                let text = format!("{one:?} and then {:?} at {p:?}", all[i]);
+                self.fault(&format!("contains changes its mind {}", kinds(&[&b])), &text);
+            }
+        }
+        watch(data, "closest_many", || query::closest_many(&b, &points[..40]));
+        let rays: Vec<_> = points[..40].iter().map(|p| (*p, Vec3::X)).collect();
+        watch(data, "rays_many", || query::rays_many(&b, &rays).all().len());
+    }
+
+    /// Copies of a body that share it, and what is asked about a group of them.
+    fn copies(&mut self) {
+        let Some(b) = self.pick() else { return };
+        let (d, c, p) = (self.s.point(), self.s.any(), self.s.any_point());
+        if b.face_count() > 12 {
+            return;
+        }
+        let data = self.data;
+        let turn = Transform::rotate(Vec3::ZERO, Vec3::Z, 0.5);
+        let first = Placed::new(b, Transform::IDENTITY);
+        let list = vec![first.clone(), first.moved(&Transform::translate(d)), first.moved(&turn)];
+        let bodies: Vec<Body> = list.iter().map(|x| x.body().clone()).collect();
+        let (Some(Ok(g)), Some(Ok(h))) = (
+            watch(data, "Group::of_copies", || Group::of_copies(&list[..])),
+            watch(data, "Group::new", || Group::new(&bodies[..])),
+        ) else {
+            return;
+        };
+        let pairs = |g: &Group| {
+            g.clashes(c).map(|x| x.pairs.iter().map(|x| (x.a, x.b)).collect::<Vec<_>>())
+        };
+        let both = watch(data, "Group::clashes", || (pairs(&g), pairs(&h)));
+        if let Some((Ok(x), Ok(y))) = both
+            && x != y
+        {
+            self.fault(
+                "a group of copies has other clashes than one of bodies",
+                &format!("{x:?} {y:?}"),
+            );
+        }
+        watch(data, "Group::nearest_to_point", || g.nearest_to_point(p).map(|x| x.is_some()));
+        watch(data, "mesh of a copy", || {
+            list[2].mesh(&MeshOptions { chord: 0.5, angle: 0.8 }).triangles.len()
+        });
     }
 
     /// The same solid with free-form faces.
@@ -861,6 +1060,20 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
             script.extend([22, 0, 0, 31, 0]);
             out.push((format!("sweep-{wire}-{sweep}"), script));
         }
+    }
+    for k in 0..24u8 {
+        let heights = [12, 14, 10, 13, 12, 9, 15, 12, 11, 12, 16, 12];
+        let slab = [&[32, k, k / 2, 2, 1 + k / 6, k][..], &heights, &[1, 28, 24, 0, 1]].concat();
+        out.push((format!("slab-{k}"), slab));
+        let curve =
+            [&[33, k % 7][..], &[4, 22, 21, 24, 5, 26, 23, 20].repeat(3), &[k % 5, k, 90, k, 1]]
+                .concat();
+        out.push((format!("curve-{k}"), curve));
+    }
+    for (i, a) in shapes.iter().enumerate() {
+        let body = if i == 3 { a.clone() } else { a[..a.len() - 1].to_vec() };
+        out.push((format!("many-{i}"), [body.clone(), vec![34, 0, 5]].concat()));
+        out.push((format!("copies-{i}"), [body, vec![35, 0, 1, 24, 22, 1, 25]].concat()));
     }
     out
 }
