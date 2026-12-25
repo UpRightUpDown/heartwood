@@ -11,7 +11,8 @@ use heartwood::mass::mass;
 use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
-use heartwood::topo::{Body, EdgeGeom, Face, Fin, check::check};
+use heartwood::topo::{Body, EdgeGeom, Face, Fin, VertId, check::check};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 fn file(b: &Body) -> Vec<u8> {
@@ -265,6 +266,24 @@ fn an_arc_of_many_turns_is_refused() {
     }
     let first = 10;
     assert_eq!(read(&file(&b)).err(), Some(SaveError::Part(first)));
+}
+
+/// The reader takes any arc for an edge without vertices, and `check` finds the one that
+/// is not a whole circle.
+#[test]
+fn a_rim_that_does_not_close_is_found() {
+    for (turn, sound) in [(TAU, true), (0.5 * TAU, false), (TAU - 1e-5, false)] {
+        // Two sides of a disc.
+        let mut b = Body::new();
+        let f = Frame::WORLD;
+        let rim = EdgeGeom::new(Curve::circle(f, 2.0), 0.0, turn);
+        let rim = b.add_edge(Arc::new(rim), [VertId::NONE; 2]);
+        for up in [true, false] {
+            b.add_face(Face::new(Surface::Plane(f), up, [vec![Fin { edge: rim, fwd: up }]]));
+        }
+        let b = load(&file(&b));
+        assert_eq!(check(&b, 1e-7).is_ok(), sound, "{turn}");
+    }
 }
 
 /// What the reader refuses by itself, and what it leaves to `check`.
