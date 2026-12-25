@@ -1167,3 +1167,68 @@ fn a_rod_under_the_edge_of_a_wavy_block() {
     // The edge over the rod is a line that rises by 5 over 12.
     far_by(&waves, &to_nurbs(&rod).unwrap(), 63.0 / 13.0 - 0.5, "an edge over a rod");
 }
+
+/// A rod lies in the top of a block, three times the tolerance deep.
+#[test]
+fn what_overlaps_a_little_has_a_common_part() {
+    let slab = block(&Frame::WORLD, vec3(6.0, 6.0, 2.0));
+    let rod = cylinder(&along(vec3(2.0, 3.0, 3.0 - 3e-7), Vec3::X), 1.0, 2.0);
+    assert_eq!(clash(&slab, &rod).unwrap(), Clash::Overlap);
+    // A strip of a circle with the width 2 w is 2/3 of its box.
+    let deep: f64 = 3e-7;
+    let want = 2.0 * 4.0 / 3.0 * deep * (2.0 * deep).sqrt();
+    let got = volume(&intersect(&slab, &rod).unwrap());
+    assert!((got - want).abs() < 0.5 * want, "{got:e} instead of {want:e}");
+}
+
+/// A plane through the middle of a ring that touches it in two places cuts it in two
+/// circles that cross. Just beside it, the curves turn sharply near these two places.
+fn beside_two_circles(ring: &Body, by: &[f64]) {
+    let n = vec3(-1.0, 0.0, 24f64.sqrt()) / 5.0;
+    for &h in by {
+        match split(ring, n * h, n) {
+            Ok(p) => {
+                check(&p.below, 1e-7).unwrap_or_else(|e| panic!("{h:e}, below: {e}"));
+                check(&p.above, 1e-7).unwrap_or_else(|e| panic!("{h:e}, above: {e}"));
+                let (got, want) = (volume(&p.below) + volume(&p.above), volume(ring));
+                assert!((got - want).abs() < 1e-5 * want, "{h:e}: {got} instead of {want}");
+            }
+            // It may say that it cannot.
+            Err(e) => println!("{h:e}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn a_ring_is_cut_beside_two_circles() {
+    beside_two_circles(&torus(&Frame::WORLD, 5.0, 1.0), &[-3e-6, -1e-6, 1e-6, 3e-6]);
+}
+
+#[test]
+fn a_free_form_ring_is_cut_beside_two_circles() {
+    beside_two_circles(&to_nurbs(&torus(&Frame::WORLD, 5.0, 1.0)).unwrap(), &[-3e-8, 3e-8]);
+}
+
+// Known faults in what these queries are built on. Each test fails, and its reason names
+// the place. Take `#[ignore]` away with the repair.
+// `cargo test -p heartwood --test relate -- --ignored` runs them.
+
+/// The rod reaches 1.32 into the block, and both share 1.98 cubic millimetres.
+#[test]
+#[ignore = "Piece::new, intersect/pierce.rs: three tangents stand for the turn of a whole piece, so crossings are missed"]
+fn a_rod_through_the_waves_of_a_block_clashes() {
+    let rod = cylinder(&along(vec3(-5.0, 0.0, -3.5), Vec3::X), 3.0, 20.0);
+    assert_eq!(clash(&wavy_block(), &to_nurbs(&rod).unwrap()).unwrap(), Clash::Overlap);
+}
+
+/// Close to where a plane touches a ring from outside, it cuts it in an ellipse.
+#[test]
+#[ignore = "Around::parting, boolean/label.rs: looks for the side of a face farther away than the face is wide"]
+fn a_plane_just_inside_a_ring_has_a_section() {
+    let ring = torus(&Frame::WORLD, 5.0, 1.0);
+    for h in [1.5e-7, 3e-7, 5e-7] {
+        let got = section(&ring, vec3(6.0 - h, 0.0, 0.0), Vec3::X).unwrap().area();
+        let want = 2.0 * std::f64::consts::PI * h * 6f64.sqrt();
+        assert!((got - want).abs() < 0.1 * want, "{h:e}: {got:e} instead of {want:e}");
+    }
+}
