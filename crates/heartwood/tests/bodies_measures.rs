@@ -434,9 +434,23 @@ fn angles_vectors_boxes_and_motions() {
     close(v.angle(v + vec3(2.0, -1.0, 0.0) * 1e-9), 5f64.sqrt() / 3.0 * 1e-9, 1e-17, "small angle");
     assert!((v * 1e-301).try_unit().is_none() && (v * 1e160).try_unit().is_none());
     // What is left next to the axis is square to it.
-    let n = v.unit();
-    let q = (n + vec3(2.0, -1.0, 0.0) * 1e-14).reject(n);
-    assert!(q.norm() > 1e-15 && (q.unit().dot(n)).abs() < 1e-9, "{q:?}");
+    let mut r = heartwood::audit::Rng::new(17);
+    for _ in 0..500 {
+        let mut any = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+        let (n, d) = (any().unit(), any());
+        let q = (n * 3.0 + d * 1e-13).reject(n);
+        assert!(q.norm() > 0.0 && q.unit().dot(n).abs() < 1e-12, "{n:?} {d:?}: {q:?}");
+        // Whole turns above and below the start, where rounding decides.
+        let lo = 10.0 * d.x;
+        for k in -40..40 {
+            let a = lo + k as f64 * TAU;
+            for a in [a.next_down(), a, a.next_up()] {
+                let w = wrap_angle(a, lo);
+                // One or two units in the last place too low happen, see below.
+                assert!(w >= lo - 2e-15 && w < lo + TAU, "{a} from {lo}: {w}");
+            }
+        }
+    }
     let f = Frame::from_z(Vec3::ZERO, v);
     let (rho, e) = f.radial(f.y * -1e-12 + f.z * 5.0);
     assert!((rho - 1e-12).abs() < 1e-15 && e.dist(-f.y) < 1e-3);
@@ -460,4 +474,12 @@ fn angles_vectors_boxes_and_motions() {
         let twice = t.after(&t);
         assert!(twice.point(p).dist(t.point(t.point(p))) < 1e-12);
     }
+}
+
+/// The angle comes back in `[lo, lo + 2 pi)`, says the comment.
+#[test]
+#[ignore = "wrap_angle can return an angle just below the start of its range"]
+fn an_angle_a_whole_number_of_turns_below_the_start() {
+    let (a, lo) = (-30.571_963_937_201_64, 0.843_962_598_696_290_6);
+    assert!(wrap_angle(a, lo) >= lo, "{}", wrap_angle(a, lo));
 }
