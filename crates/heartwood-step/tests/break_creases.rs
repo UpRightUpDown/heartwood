@@ -568,3 +568,90 @@ fn a_straight_edge_is_followed_closely_where_the_surface_bends_it() {
         assert_eq!(b.face_count(), 11);
     }
 }
+
+/// A vase whose sections are a drop with a corner at x = 2 at the bottom, a circle of
+/// radius 1 at the height 1, and one of radius 3 at the height 3. All of its side is one
+/// face. The crease at the waist is a closed line without a corner, and the one that goes
+/// up from the corner of the drop ends there. `across` swaps u and v, and the surface
+/// starts at the point `first` of the sections, of which 0 is the corner.
+fn round_vase(turned: bool, across: bool, first: usize, pose: Option<Transform>) -> String {
+    let mut h = Hand::placed(pose);
+    let s = 0.5f64.sqrt();
+    let square = |start: f64, r: f64| {
+        let list = [(start, 0.), (1., 1.), (0., 1.), (-1., 1.)];
+        let list = [&list[..], &[(-1., 0.), (-1., -1.), (0., -1.), (1., -1.)]].concat();
+        let at = |i: usize| list[(first + i) % 8];
+        (0..9).map(|i| (r * at(i).0, r * at(i).1)).collect::<Vec<(f64, f64)>>()
+    };
+    let levels = [(square(2.0, 1.0), 0.0), (square(1.0, 1.0), 1.0), (square(1.0, 3.0), 3.0)];
+    let weight = |i: usize| if i % 2 == 0 { 1.0 } else { s };
+    let mut order: Vec<usize> = (0..9).collect();
+    if turned {
+        order.reverse();
+    }
+    let ids: Vec<Vec<usize>> = order
+        .iter()
+        .map(|&i| levels.iter().map(|(l, z)| h.point([l[i].0, l[i].1, *z])).collect())
+        .collect();
+    let table = |cell: &dyn Fn(usize, usize) -> String| {
+        let (n, m) = if across { (3, 9) } else { (9, 3) };
+        let row = |i: usize| {
+            let l: Vec<_> = (0..m).map(|j| if across { cell(j, i) } else { cell(i, j) }).collect();
+            format!("({})", l.join(","))
+        };
+        (0..n).map(row).collect::<Vec<_>>().join(",")
+    };
+    let points = table(&|i, j| format!("#{}", ids[i][j]));
+    let weights = table(&|i, _| format!("{:?}", weight(i)));
+    let (degrees, counts, knots) = if across {
+        ("1,2", "(2,1,2),(3,2,2,2,3)", "(0.,1.,2.),(0.,1.,2.,3.,4.)")
+    } else {
+        ("2,1", "(3,2,2,2,3),(2,1,2)", "(0.,1.,2.,3.,4.),(0.,1.,2.)")
+    };
+    let side = h.add(&format!(
+        "(BOUNDED_SURFACE()B_SPLINE_SURFACE({degrees},({points}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS({counts},{knots},.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({weights}))REPRESENTATION_ITEM('')SURFACE())"
+    ));
+    let rims = [0, 2].map(|k| {
+        let (l, z) = &levels[k];
+        let ids: Vec<_> = l.iter().map(|p| format!("#{}", h.point([p.0, p.1, *z]))).collect();
+        let w: Vec<_> = (0..9).map(|i| format!("{:?}", weight(i))).collect();
+        let c = h.add(&format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))REPRESENTATION_ITEM(''))",
+            ids.join(","),
+            w.join(",")
+        ));
+        let v = h.vertex([l[0].0, l[0].1, *z]);
+        h.edge(v, v, c)
+    });
+    let mut faces = Vec::new();
+    let bounds = [h.bound(&[(rims[0], true)]), h.bound(&[(rims[1], false)])];
+    faces.push(h.face(&bounds, side, turned == across));
+    let (b, p) = (h.bound(&[(rims[0], false)]), h.plane([0.0; 3], DOWN, X));
+    faces.push(h.face(&[b], p, true));
+    let (b, p) = (h.bound(&[(rims[1], true)]), h.plane([0.0, 0.0, 3.0], Z, X));
+    faces.push(h.face(&[b], p, true));
+    let solid = h.solid(&faces);
+    h.text(&[solid])
+}
+
+/// The volume of this vase. At a height z below the waist the corner is at x = 2 - z, and
+/// the section has the area pi + 1 - z. The upper part is a cone without its tip.
+const VASE: f64 = PI + 0.5 + 26.0 / 3.0 * PI;
+
+#[test]
+fn a_crease_all_the_way_round_is_divided_by_later_cuts() {
+    for pose in poses() {
+        for (turned, across) in [(false, false), (false, true), (true, false), (true, true)] {
+            for first in [0, 2, 6] {
+                with_volume(&round_vase(turned, across, first, pose), VASE);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "a cut through the place where a closed crease starts is missed, and the solid is refused"]
+fn a_crease_all_the_way_round_may_be_divided_where_it_starts() {
+    with_volume(&round_vase(false, false, 4, None), VASE);
+    with_volume(&round_vase(false, true, 4, None), VASE);
+}

@@ -170,6 +170,19 @@ fn extruded_conics_reach_as_far_as_their_face() {
         let want = 3.0 * (s - 1.0f64.asinh()) / k;
         with_volume(&prism(3.0, &[(a, &branch, None), (b, &straight(b, a), None)]), want);
     }
+    // Pieces that do not contain the vertex of the conic. From x = 1 to x = 3 the parabola
+    // lies up to 1/4 below its chord, and the area between them is 2^3/24.
+    let (a, b) = ([1.0, 0.25], [3.0, 2.25]);
+    with_volume(&prism(3.0, &[(a, &parabola, None), (b, &straight(b, a), None)]), 1.0);
+    let branch = |h: &mut Hand, z: f64| {
+        let f = h.frame([0.0, 0.0, z], DOWN, X);
+        h.add(&format!("HYPERBOLA('',#{f},1.,1.)"))
+    };
+    // Twice the integral of sqrt(1 + y^2).
+    let whole = |y: f64| y * (1.0 + y * y).sqrt() + y.asinh();
+    let (a, b) = ([5.0f64.sqrt(), 2.0], [s, 1.0]);
+    let want = 1.5 * (a[0] + b[0] - whole(2.0) + whole(1.0));
+    with_volume(&prism(3.0, &[(a, &branch, None), (b, &straight(b, a), None)]), want);
 }
 
 fn line_3(a: [f64; 3], b: [f64; 3]) -> impl Fn(&mut Hand) -> usize {
