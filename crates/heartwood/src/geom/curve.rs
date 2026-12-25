@@ -2,7 +2,7 @@
 
 use super::nurbs::{Form, NurbsCurve};
 use super::section::SectionCurve;
-use super::{Mover, Surface};
+use super::{Mover, Surface, surface::torus_reach};
 use crate::math::poly::{self, Params};
 use crate::math::{
     Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, exp, ln, sin_cos, sinh, wrap_angle,
@@ -432,18 +432,62 @@ impl Curve {
     }
 
     /// Turning points on `[t0, t1]` of the equation of a surface along the curve.
+    ///
+    /// Far from a ring its equation grows with the fourth power of the distance. On a
+    /// piece that is much longer than the ring the rounding of those values hides the
+    /// turns inside of it, so the piece is halved. The halves that are clear of the
+    /// ring do not cross it, and are left out.
     pub fn turning_params_on(&self, s: &Surface, t0: f64, t1: f64, noise: f64) -> Params {
-        let (Curve::Nurbs(c), Surface::Torus { f, major, minor }) = (self, s) else {
+        /// How many times as long as the ring a piece may be. The fourth power of this
+        /// times the rounding of a number is a billionth of the size of the ring.
+        const LONG: f64 = 50.0;
+        let Surface::Torus { f, major, minor } = s else {
             return self.turning_params(|p| s.implicit(p), s.implicit_degree(), t0, t1, noise);
+        };
+        let reach = torus_reach(*major, *minor);
+        // Twice the reach leaves more room than any tolerance needs.
+        let around = Aabb::from_points([f.o]).grow(2.0 * reach);
+        let mut out = Params::new();
+        let mut todo: SmallVec<[(f64, f64); 32]> = SmallVec::new();
+        todo.push((t0, t1));
+        while let Some((a, b)) = todo.pop() {
+            if a > t0 {
+                out.push(a);
+            }
+            let region = self.bbox(a, b);
+            if (a, b) != (t0, t1) && !region.overlaps(&around) {
+                continue;
+            }
+            let mid = 0.5 * (a + b);
+            if region.diagonal() > LONG * reach && a < mid && mid < b {
+                todo.extend([(mid, b), (a, mid)]);
+            } else {
+                self.turns_on_ring((f, *major, *minor), a, b, noise, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Turning points on `[t0, t1]` of the equation of a ring along the curve.
+    fn turns_on_ring(
+        &self,
+        (f, major, minor): (&Frame, f64, f64),
+        t0: f64,
+        t1: f64,
+        noise: f64,
+        out: &mut Params,
+    ) {
+        let Curve::Nurbs(c) = self else {
+            let ring = Surface::Torus { f: *f, major, minor };
+            out.extend(self.turning_params(|p| ring.implicit(p), 4, t0, t1, noise));
+            return;
         };
         // The same equation as in `implicit`, in two parts of degree 2.
         let four = 4.0 * major * major;
         let a = |p: Point| (p - f.o).norm2() + major * major - minor * minor;
         let b = |p: Point| four * (p - f.o).reject(f.z).norm2();
-        let mut out = Params::new();
         let ring = Form::Ring { a: &a, b: &b, scale: 0.5 / (four * minor) };
-        c.turns(&ring, t0, t1, noise, &mut out);
-        out
+        c.turns(&ring, t0, t1, noise, out);
     }
 }
 

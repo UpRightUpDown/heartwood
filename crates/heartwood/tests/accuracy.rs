@@ -354,8 +354,17 @@ fn a_long_line_meets_a_small_ring() {
 fn a_long_spline_meets_a_thin_ring() {
     // Far from the ring its polynomial grows with the fourth power of the distance. The
     // rounding of those values is larger than the depth of the whole tube.
-    for (long, major, minor) in [(1e4, 0.2, 0.05), (1e5, 3.0, 0.5), (1e5, 1.0, 0.1)] {
-        let row = [(0.0, 0.0, 0.0), (0.3, 0.2, 0.1), (0.7, -0.1, 0.2), (1.0, 0.1, 0.0)];
+    let bent = [(0.0, 0.0, 0.0), (0.3, 0.2, 0.1), (0.7, -0.1, 0.2), (1.0, 0.1, 0.0)];
+    let straight = [0.0, 1.0, 2.0, 3.0].map(|k| (0.3 * k, 0.1 * k, 0.05 * k));
+    for (row, long, major, minor) in [
+        (bent, 1e4, 0.2, 0.05),
+        (bent, 1e5, 3.0, 0.5),
+        (bent, 1e5, 1.0, 0.1),
+        (bent, 1e6, 0.8, 0.3),
+        (straight, 1e5, 0.8, 0.01),
+        (straight, 1e6, 0.8, 0.3),
+        (straight, 1e6, 0.8, 0.01),
+    ] {
         let row = row.map(|(x, y, z)| vec3(x, y, z) * long).to_vec();
         let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         let c = Curve::Nurbs(Arc::new(NurbsCurve::new(3, knots, row, None).unwrap()));

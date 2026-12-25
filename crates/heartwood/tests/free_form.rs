@@ -563,3 +563,39 @@ fn points_beside_a_tip_are_on_the_right_side() {
         audit_body(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
+
+/// Newton's method can stop a hair past a pole, where the derivatives point the other way.
+#[test]
+fn a_line_through_the_pole_of_a_ball_far_away_goes_in_and_out() {
+    for r in [0.01, 0.1, 1.0] {
+        for i in 0..60 {
+            let (a, b) = (0.7 * f64::from(i), 0.3 + 0.045 * f64::from(i));
+            let z = vec3(a.cos() * b.sin(), a.sin() * b.sin(), b.cos());
+            let o = vec3(b.cos(), -a.sin(), a.cos()).unit() * 100.0;
+            let ball = to_nurbs(&sphere(&Frame::from_z(o, z), r)).unwrap();
+            if let Err(e) = audit_body(&ball) {
+                panic!("{i}, radius {r}: {e:?}");
+            }
+            let line = Curve::Line { o: o - z * (3.0 * r), d: z };
+            let face = &ball.faces().next().unwrap().1.surface;
+            let found = curve_surface(&line, 0.0, 6.0 * r, face, 1e-7);
+            let ways: Vec<_> = found.points().iter().map(|z| (z.before, z.after)).collect();
+            assert_eq!(ways, [(1, -1), (-1, 1)], "{i}, radius {r}: {found:?}");
+        }
+    }
+}
+
+/// Of rays that are nearly square to the axis and pass just below the tip of a ball,
+/// about 1 in 1,500 loses a place. This one goes in and does not come out.
+#[test]
+#[ignore = "the search next to a pole gives up before it finds the second place"]
+fn a_ray_just_below_the_tip_of_a_ball_goes_in_and_out() {
+    let ball = to_nurbs(&sphere(&Frame::WORLD, 1.0)).unwrap();
+    let face = &ball.faces().next().unwrap().1.surface;
+    let (turn, side) = (1.599086022387795_f64, 0.0002609924867252691);
+    let d = vec3(turn.cos(), turn.sin(), 0.0007178636795792296).unit();
+    let o = vec3(-turn.sin() * side, turn.cos() * side, 0.9999998784926805) - d * 2.0;
+    let found = curve_surface(&Curve::Line { o, d }, 0.0, 4.0, face, 1e-7);
+    let ways: Vec<_> = found.points().iter().map(|z| (z.before, z.after)).collect();
+    assert_eq!(ways, [(1, -1), (-1, 1)], "{found:?}");
+}

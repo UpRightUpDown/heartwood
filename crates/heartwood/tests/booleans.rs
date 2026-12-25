@@ -191,12 +191,14 @@ impl Part {
 ///
 /// `place | part | part`, and after that maybe `by x y z` for a small move of the
 /// second part, and `nurbs 1`, `nurbs 2` or `nurbs 12` for those with free-form faces.
+/// `volumes aside` leaves the volumes out, for a solid that `mass::volume` gets wrong.
 #[derive(Clone, Debug)]
 struct Case {
     place: usize,
     parts: [Part; 2],
     by: Vec3,
     nurbs: [bool; 2],
+    weigh: bool,
 }
 
 fn place(k: usize) -> Transform {
@@ -223,11 +225,14 @@ impl Case {
             parts: [Part::read(p[1]), Part::read(p[2])],
             by: Vec3::ZERO,
             nurbs: [false; 2],
+            weigh: true,
         };
         for more in &p[3..] {
             if let Some(by) = more.strip_prefix("by ") {
                 let n: Vec<f64> = by.split_whitespace().map(|w| w.parse().unwrap()).collect();
                 c.by = vec3(n[0], n[1], n[2]);
+            } else if *more == "volumes aside" {
+                c.weigh = false;
             } else {
                 c.nurbs = ['1', '2'].map(|k| more.contains(k));
             }
@@ -276,6 +281,9 @@ impl Case {
             if op != Op::Subtract && counts[0] != counts[1] {
                 return Err(format!("{op:?} has {:?} or, swapped, {:?}", counts[0], counts[1]));
             }
+        }
+        if !self.weigh {
+            return Ok(());
         }
         // Volumes of simple solids are known. Those of others have to add up.
         let own = [0, 1].map(|k| match &self.parts[k].0[..] {
@@ -364,6 +372,7 @@ const CASES: &str = "
 0 | ring 2 0 0 1 0 0 2 1 | prism 1 0 0 0 0 0 2 -1 0 0 1 | by 0.0001 0 0
 0 | prism 0 0 1 2 0 1 0 0 -1 0 1 | prism 1 0 0 -2 1 0 0 0 2 -1 1 | by 3e-7 0 0
 0 | cone 3 0 2.99999991 -9e-8 0 1 0 1 1, + ball 3 0 1 2 | ring 0 2 2 1 1 0 3 1
+0 | ball 0 0 0 1 | ball 0 2 1 2 | nurbs 12 | volumes aside
 2 | ball 2 2 0 2 | block 0 0 -2 3 2 1 | nurbs 1
 2 | ball 0 1 2 2 | block 0 0 0 0.5 1 1 | nurbs 1
 1 | block 0 0 0 1 1 1 | cone 0 0 0 0 0 1 0 1 1 | nurbs 2

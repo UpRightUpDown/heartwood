@@ -177,7 +177,10 @@ enum Meet {
 /// none because the curve is clear of the box or passes above, below or beside all of
 /// the part.
 ///
-/// What is left at the size of the tolerance is not decided here. Such a piece touches
+/// What is left at the size of the tolerance, or after too many halvings, is not
+/// decided here. Most pieces run out of halvings next to a tip, where the curve is
+/// nearly square to the axis, and the search along one sheet that follows can lose a
+/// place there. A piece that is left at the size of the tolerance touches
 /// the surface, or an end of the curve is next to it.
 ///
 /// A place just outside of a cell away from a pole is taken at its word. Such a cell
@@ -207,7 +210,7 @@ fn meet(
         return None;
     }
     // Measured on rays that pass four tips within 1e-6 to 0.5, a pair takes 14 halvings
-    // on average, and one in 300,000 takes more than this.
+    // on average. This bounds the time of the few that would take far more.
     let mut left = 2000;
     let mut todo = vec![(Piece::new(c, n.t0, n.t1), n.cell.clone())];
     while let Some((p, cell)) = todo.pop() {
@@ -309,7 +312,10 @@ fn crossing(
         t = (t + st).clamp(t0 - 0.5 * ht, t1 + 0.5 * ht);
         at = next;
         if small {
-            let slope = det / l2.sqrt();
+            // The last step may have gone past a pole, where the derivatives point the
+            // other way. The place that is handed out is on the surface itself.
+            let on = s.confine(at);
+            let slope = d.dot(free.normal_from(on, &s.d1(on.x, on.y)));
             // An end of the curve may lie a little off the surface.
             let end = w0 == range.0 && t < w0 || w1 == range.1 && t > w1;
             let slack = if end { tol / slope.abs() } else { 0.0 };
@@ -318,7 +324,7 @@ fn crossing(
             let inside = holds(whole.u, at.x, 1e-7 * hu + 2.0 * reach / du.norm())
                 && holds(whole.v, at.y, 1e-7 * hv + 2.0 * reach / dv.norm())
                 && holds((w0, w1), t, 1e-7 * ht + reach / d.norm());
-            return if inside { Meet::At((t, s.confine(at), slope)) } else { Meet::Not };
+            return if inside { Meet::At((t, on, slope)) } else { Meet::Not };
         }
     }
     Meet::Unclear
