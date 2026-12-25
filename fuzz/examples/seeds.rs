@@ -18,7 +18,14 @@ fn bodies() -> Vec<(&'static str, Body)> {
     let drill = cylinder(&at(2.0, 1.5, -1.0), 0.5, 4.0);
     let side = cylinder(&Frame::from_zx(vec3(-3.0, 0.0, 0.0), Vec3::X, Vec3::Y), 0.7, 6.0);
     let mut l = Profile::on(f);
-    l.polygon(&[vec2(1.0, 0.0), vec2(3.0, 0.0), vec2(3.0, 1.0), vec2(2.0, 1.0), vec2(2.0, 2.0), vec2(1.0, 2.0)]);
+    l.polygon(&[
+        vec2(1.0, 0.0),
+        vec2(3.0, 0.0),
+        vec2(3.0, 1.0),
+        vec2(2.0, 1.0),
+        vec2(2.0, 2.0),
+        vec2(1.0, 2.0),
+    ]);
     let l = l.build().unwrap();
     let mut slot = Profile::on(f);
     slot.slot(vec2(0.0, 0.0), vec2(2.0, 0.0), 0.5);

@@ -45,7 +45,9 @@ pub fn run(raw: &[u8]) {
     for i in 0..saved.len().min(6) {
         let Some(Ok(b)) = watch(data, "a body of a file", || saved.body(i)) else { continue };
         watch(data, "the name of a body", || saved.name(i).len());
-        let Some(sound) = watch(data, "check a body of a file", || check(&b, 1e-6)) else { continue };
+        let Some(sound) = watch(data, "check a body of a file", || check(&b, 1e-6)) else {
+            continue;
+        };
         if sound.is_ok() && b.face_count() <= 60 {
             body(data, &b);
         }
@@ -60,7 +62,9 @@ pub fn run(raw: &[u8]) {
     if let Some(longer) = longer {
         match watch(data, "read a longer file", || read(&longer)) {
             Some(Ok(s)) if s.len() == saved.len() + 1 && s.end() == longer.len() => {
-                let same = s.body(s.len() - 1).is_ok_and(|b| b.face_count() == 6 && check(&b, 1e-9).is_ok());
+                let same = s
+                    .body(s.len() - 1)
+                    .is_ok_and(|b| b.face_count() == 6 && check(&b, 1e-9).is_ok());
                 if !same {
                     report(data, "native a body added to a file is not the same", "");
                 }
@@ -98,7 +102,9 @@ fn body(data: &[u8], b: &Body) {
     });
     match again {
         Some(None) => report(data, "native cannot read what it wrote", ""),
-        Some(Some((same, v))) if !same || volume_.is_some_and(|w| w.to_bits() != v.to_bits() && !w.is_nan()) => {
+        Some(Some((same, v)))
+            if !same || volume_.is_some_and(|w| w.to_bits() != v.to_bits() && !w.is_nan()) =>
+        {
             report(data, "native a saved body is not the same", &format!("{volume_:?} {v}"));
         }
         _ => {}
@@ -130,8 +136,22 @@ pub fn mutate(data: &[u8], seed: u64) -> Option<Vec<u8>> {
             let i = (at..out.len() - 9).chain(from..out.len() - 9).find(|&i| plausible(i))?;
             let x = f64::from_le_bytes(out[i + 1..i + 9].try_into().unwrap());
             let all = [
-                -x, 0.0, 1.0, x + 1e-7, x - 1e-6, x + 1.0, 2.0 * x, 0.5 * x, 1e-7, 1e-9, 1e7, 1e300, 5e-324, x + 1e-3,
-                1e15, f64::NAN,
+                -x,
+                0.0,
+                1.0,
+                x + 1e-7,
+                x - 1e-6,
+                x + 1.0,
+                2.0 * x,
+                0.5 * x,
+                1e-7,
+                1e-9,
+                1e7,
+                1e300,
+                5e-324,
+                x + 1e-3,
+                1e15,
+                f64::NAN,
             ];
             out[i + 1..i + 9].copy_from_slice(&all[below(all.len())].to_le_bytes());
         }

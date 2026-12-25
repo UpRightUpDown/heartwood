@@ -7,6 +7,8 @@
 # Inputs that ended the program, because they took too long or too much memory, go to
 # fuzz/artifacts/TARGET. Build the targets first, as fuzz/README.md says. TARGET_DIR
 # names the folder of the build.
+#
+# Fails when there is a cause that known.txt does not have.
 set -u
 cd "$(dirname "$0")" || exit 1
 target=$1
@@ -24,11 +26,13 @@ native) length=8192 ;;
 capi) length=400 ;;
 *) length=160 ;;
 esac
+seeds=
+[ -d "seeds/$target" ] && seeds=seeds/$target
 words=
 [ -f "$target.dict" ] && words=-dict=$target.dict
 one() {
     while left=$((end - $(date +%s))) && [ "$left" -gt 0 ]; do
-        "$program" "corpus/$target" $words -artifact_prefix="artifacts/$target/" -max_total_time="$left" \
+        "$program" "corpus/$target" $seeds $words -artifact_prefix="artifacts/$target/" -max_total_time="$left" \
             -timeout="${TIMEOUT:-20}" -rss_limit_mb="${MEMORY:-2048}" -max_len="${LENGTH:-$length}" -len_control=0 \
             -reload=30 -print_final_stats=1 -use_value_profile="${VALUES:-0}" >>"findings/$target/log-$1.txt" 2>&1
     done
@@ -39,3 +43,15 @@ while [ $i -lt "${3:-1}" ]; do
     i=$((i + 1))
 done
 wait
+new=0
+for about in "findings/$target"/*/about.txt; do
+    [ -f "$about" ] || continue
+    cause=$(basename "$(dirname "$about")")
+    if ! grep -v '^#' known.txt | while read -r start; do
+        case $cause in "$start"*) exit 9 ;; esac
+    done; then continue; fi
+    echo "NEW $cause"
+    cat "$about"
+    new=1
+done
+exit $new

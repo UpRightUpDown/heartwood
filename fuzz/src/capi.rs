@@ -10,7 +10,9 @@ use crate::findings::{report, show, watch};
 use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
-use heartwood_capi::{body::*, file::*, measure::*, mesh::*, relate::*, report::*, sweep::*, topology::*};
+use heartwood_capi::{
+    body::*, file::*, measure::*, mesh::*, relate::*, report::*, sweep::*, topology::*,
+};
 use heartwood_capi::{hw_free, hw_last_error, hw_live_objects};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -451,7 +453,11 @@ fn one(data: &[u8], c: &mut Caller, (name, f): &Function) {
         let n = unsafe { slot.read() };
         if status != HW_OK {
             if n != 0 && !c.bad_slot {
-                report(data, "capi a failed call left an object", &format!("{name} gave {status}, left {n:#x}"));
+                report(
+                    data,
+                    "capi a failed call left an object",
+                    &format!("{name} gave {status}, left {n:#x}"),
+                );
             }
         } else if n != 0 {
             let list = c.live.entry(kind).or_default();
@@ -475,13 +481,21 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let mut out: Vec<(String, Vec<u8>)> = FUNCTIONS
         .iter()
         .enumerate()
-        .map(|(i, f)| (f.0.to_string(), [&[i as u8, 0][..], &[1, 24, 22, 23, 0, 1, 26, 0, 2, 30, 0, 0]].concat()))
+        .map(|(i, f)| {
+            (
+                f.0.to_string(),
+                [&[i as u8, 0][..], &[1, 24, 22, 23, 0, 1, 26, 0, 2, 30, 0, 0]].concat(),
+            )
+        })
         .collect();
     let number = |name: &str| FUNCTIONS.iter().position(|f| f.0 == name).unwrap() as u8;
     // Handles: 0 is the block and 1 the cylinder.
     for op in ["hw_union", "hw_subtract", "hw_intersect"] {
-        for then in ["hw_mass", "hw_audit", "hw_faces", "hw_step_bytes", "hw_native_bytes", "hw_mesh"] {
-            let row = vec![number(op), 0, 0, 0, 0, 1, 0, number(then), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for then in
+            ["hw_mass", "hw_audit", "hw_faces", "hw_step_bytes", "hw_native_bytes", "hw_mesh"]
+        {
+            let row =
+                vec![number(op), 0, 0, 0, 0, 1, 0, number(then), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             out.push((format!("{op}-{then}"), row));
         }
     }

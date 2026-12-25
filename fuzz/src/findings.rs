@@ -121,8 +121,10 @@ pub fn note(data: &[u8], cause: &str, text: &str) {
 }
 
 fn keep(folder: &std::path::Path, data: &[u8], cause: &str, text: &str) {
-    let name: String =
-        cause.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+    let name: String = cause
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' })
+        .collect();
     let folder = folder.join(name);
     let input = folder.join("input");
     let old = fs::metadata(&input).map_or(u64::MAX, |m| m.len());
@@ -132,6 +134,7 @@ fn keep(folder: &std::path::Path, data: &[u8], cause: &str, text: &str) {
         let _ = fs::create_dir_all(&folder);
         let new = folder.join(format!("new-{}", std::process::id()));
         let _ = fs::write(&new, data).and_then(|()| fs::rename(&new, &input));
-        let _ = fs::write(folder.join("about.txt"), format!("{cause}\n{text}\n{} bytes\n", data.len()));
+        let _ =
+            fs::write(folder.join("about.txt"), format!("{cause}\n{text}\n{} bytes\n", data.len()));
     }
 }

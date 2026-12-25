@@ -30,7 +30,13 @@ struct State<'a> {
 
 /// Whether to audit a body. An audit of free-form faces takes seconds, so only one input
 /// in eight gets it.
+///
+/// A body that is smaller than a hundred tolerances is too small for the audit, whose
+/// numbers are relative to the size but whose points are rounded like the coordinates.
 fn affordable(data: &[u8], bodies: &[&Body]) -> bool {
+    if bodies.iter().any(|b| !b.is_empty() && b.bbox().diagonal() < 1e-5) {
+        return false;
+    }
     let free = bodies.iter().flat_map(|b| b.faces()).any(|f| f.1.surface.free().is_some());
     !free || data.iter().fold(0u8, |h, b| h.wrapping_mul(31) ^ b) % 8 == 0
 }
@@ -49,14 +55,16 @@ fn variant(e: &impl Debug) -> String {
 
 /// The kinds of surfaces of some bodies, which tell causes apart.
 fn kinds(bodies: &[&Body]) -> String {
-    let all: BTreeSet<String> = bodies.iter().flat_map(|b| b.faces()).map(|f| variant(&f.1.surface)).collect();
+    let all: BTreeSet<String> =
+        bodies.iter().flat_map(|b| b.faces()).map(|f| variant(&f.1.surface)).collect();
     all.into_iter().collect::<Vec<_>>().join(" ")
 }
 
 /// Parts very far from each other. Their volumes are measured from one point and lose
 /// their digits, which `found_by_fuzzing.rs` has a test for, so they are not compared.
 fn spread(b: &Body) -> bool {
-    b.bbox().diagonal() > 1e4 && b.faces().any(|f| b.face_bbox(f.0).diagonal() < 1e-3 * b.bbox().diagonal())
+    b.bbox().diagonal() > 1e4
+        && b.faces().any(|f| b.face_bbox(f.0).diagonal() < 1e-3 * b.bbox().diagonal())
 }
 
 pub fn run(data: &[u8]) {
@@ -128,19 +136,37 @@ impl State<'_> {
         match watch(self.data, &format!("check after {what}"), || check(b, 1e-6)) {
             Some(Ok(())) => {}
             Some(Err(e)) => {
-                self.fault(&format!("{what} gives a body that check refuses {} {}", variant(&e), kinds(&[b])), &e.to_string());
+                self.fault(
+                    &format!(
+                        "{what} gives a body that check refuses {} {}",
+                        variant(&e),
+                        kinds(&[b])
+                    ),
+                    &e.to_string(),
+                );
                 return false;
             }
             None => return false,
         }
         // The audit of free-form faces takes most of the time, and `free` compares volumes.
-        if b.face_count() > MOST_FACES || what == "to_nurbs" || spread(b) || !affordable(self.data, &[b]) {
+        if b.face_count() > MOST_FACES
+            || what == "to_nurbs"
+            || spread(b)
+            || !affordable(self.data, &[b])
+        {
             return true;
         }
         match watch(self.data, &format!("audit after {what}"), || audit_body(b)) {
             Some(Ok(())) => true,
             Some(Err(e)) => {
-                self.fault(&format!("{what} gives a body that audit refuses {} {}", variant(&e), kinds(&[b])), &e.to_string());
+                self.fault(
+                    &format!(
+                        "{what} gives a body that audit refuses {} {}",
+                        variant(&e),
+                        kinds(&[b])
+                    ),
+                    &e.to_string(),
+                );
                 false
             }
             None => false,
@@ -228,12 +254,18 @@ impl State<'_> {
             (8, 1) => {
                 let (a, b) = (s.any(), s.any());
                 say(format_args!("from {a} to {b}"));
-                ("extrude between", watch(data, "extrude between", || sweep::extrude_between(&p, a, b)))
+                (
+                    "extrude between",
+                    watch(data, "extrude between", || sweep::extrude_between(&p, a, b)),
+                )
             }
             (8, 2) => {
                 let (h, a) = (s.any(), s.angle() * 0.2);
                 say(format_args!("height {h} draft {a}"));
-                ("extrude drafted", watch(data, "extrude drafted", || sweep::extrude_drafted(&p, h, a)))
+                (
+                    "extrude drafted",
+                    watch(data, "extrude drafted", || sweep::extrude_drafted(&p, h, a)),
+                )
             }
             (8, _) => {
                 let h = s.any();
@@ -276,7 +308,13 @@ impl State<'_> {
     fn combine(&mut self, a: &Body, b: &Body, op: Op) -> Option<f64> {
         let what = format!("{op:?}");
         if show() {
-            eprintln!("{what} of {} faces in {:?} and {} in {:?}", a.face_count(), a.bbox(), b.face_count(), b.bbox());
+            eprintln!(
+                "{what} of {} faces in {:?} and {} in {:?}",
+                a.face_count(),
+                a.bbox(),
+                b.face_count(),
+                b.bbox()
+            );
         }
         match watch(self.data, &what, || boolean(a, b, op))? {
             Ok(c) => {
@@ -291,7 +329,10 @@ impl State<'_> {
                     audit_boolean(a, b, &c, |x, y| op.keeps(x, y), 24, seed)
                 })?;
                 if let Err(e) = right {
-                    self.fault(&format!("{what} is wrong {} {}", variant(&e), kinds(&[a, b])), &e.to_string());
+                    self.fault(
+                        &format!("{what} is wrong {} {}", variant(&e), kinds(&[a, b])),
+                        &e.to_string(),
+                    );
                     return None;
                 }
                 watch(self.data, "volume", || mass::volume(&c))
@@ -309,7 +350,9 @@ impl State<'_> {
         if a.bbox().union(b.bbox()).diagonal() > 1e4 {
             return;
         }
-        let Some((ma, mb)) = watch(self.data, "mass", || (mass::mass(a), mass::mass(b))) else { return };
+        let Some((ma, mb)) = watch(self.data, "mass", || (mass::mass(a), mass::mass(b))) else {
+            return;
+        };
         // Every face may be off by the tolerance.
         let room = 1e-7 * (ma.volume + mb.volume) + 1e-6 * (ma.area + mb.area) + 1e-9;
         if (u + i - ma.volume - mb.volume).abs() > room || (s + i - ma.volume).abs() > room {
@@ -323,6 +366,10 @@ impl State<'_> {
         let (d, n) = (self.s.point(), 1 + self.s.below(6));
         say(format_args!("{n} tools, each {d:?} from the last"));
         let tool = self.pick().unwrap();
+        // Free-form faces side by side take seconds, which has a test already.
+        if tool.faces().any(|f| f.1.surface.free().is_some()) {
+            return;
+        }
         let tools: Vec<Body> =
             (0..n).map(|i| tool.transformed(&Transform::translate(d * i as f64))).collect();
         let one = self.s.flag();
@@ -383,7 +430,8 @@ impl State<'_> {
                     && !spread(&b)
                     && (m.volume - w).abs() > 1e-6 * m.volume + 1e-6 * m.area + 1e-9
                 {
-                    return self.fault("to_nurbs changes the volume", &format!("{} became {w}", m.volume));
+                    return self
+                        .fault("to_nurbs changes the volume", &format!("{} became {w}", m.volume));
                 }
                 self.keep("to_nurbs", c);
             }
@@ -406,7 +454,12 @@ impl State<'_> {
         if opt.chord > 0.0 && opt.angle > 0.0 && heartwood_io::points(&b, &opt) > 5e4 {
             return;
         }
-        say(format_args!("{opt:?} for {} with {} faces in {:?}", kinds(&[&b]), b.face_count(), b.bbox()));
+        say(format_args!(
+            "{opt:?} for {} with {} faces in {:?}",
+            kinds(&[&b]),
+            b.face_count(),
+            b.bbox()
+        ));
         let m = match watch(self.data, "mesh", || heartwood_io::mesh(&b, &opt)) {
             Some(Ok(m)) => m,
             _ => return,
@@ -415,24 +468,37 @@ impl State<'_> {
             return self.fault(&format!("mesh is open {}", kinds(&[&b])), &format!("{opt:?}"));
         }
         if !m.bad_faces.is_empty() {
-            note(self.data, &format!("mesh has bad faces {}", kinds(&[&b])), &format!("{:?} with {opt:?}", m.bad_faces));
+            note(
+                self.data,
+                &format!("mesh has bad faces {}", kinds(&[&b])),
+                &format!("{:?} with {opt:?}", m.bad_faces),
+            );
             return;
         }
         if spread(&b) {
             return;
         }
         let Some(x) = watch(self.data, "mass", || mass::mass(&b)) else { return };
-        let (off, most) = ((m.volume() - x.volume).abs(), opt.chord.min(size) * m.area().max(x.area) * 1.01);
+        let (off, most) =
+            ((m.volume() - x.volume).abs(), opt.chord.min(size) * m.area().max(x.area) * 1.01);
         if !(off <= most + 1e-6 * x.volume.abs() + 1e-9) {
-            self.fault(&format!("mesh has the wrong volume {}", kinds(&[&b])), &format!("{} instead of {} with {opt:?}", m.volume(), x.volume));
+            self.fault(
+                &format!("mesh has the wrong volume {}", kinds(&[&b])),
+                &format!("{} instead of {} with {opt:?}", m.volume(), x.volume),
+            );
         }
         watch(self.data, "lines of edges", || {
-            b.edges().for_each(|(_, e)| assert!(edge_line(&e.geom, &opt).len() >= 2, "a line needs two points"));
+            b.edges().for_each(|(_, e)| {
+                assert!(edge_line(&e.geom, &opt).len() >= 2, "a line needs two points")
+            });
         });
         watch(self.data, "copies", || {
             let p = Placed::new(b.clone(), Transform::rotate(Vec3::ZERO, Vec3::Z, 1.0));
             let (v, w) = (p.mass().volume, mass::volume(p.body()));
-            assert!((v - w).abs() <= 1e-6 * v.abs() + 1e-6, "a copy has the volume {v}, and its body {w}");
+            assert!(
+                (v - w).abs() <= 1e-6 * v.abs() + 1e-6,
+                "a copy has the volume {v}, and its body {w}"
+            );
         });
     }
 
@@ -450,16 +516,27 @@ impl State<'_> {
             let on = matches!(side, query::Side::On(_));
             // Between the two there is room for rounding.
             if !(c.dist >= 0.0) || on && c.dist > 1e-6 || !on && c.dist < 1e-9 {
-                self.fault(&format!("contains and closest_point disagree {}", kinds(&[&b])), &format!("{side:?} {c:?} at {p:?}"));
+                self.fault(
+                    &format!("contains and closest_point disagree {}", kinds(&[&b])),
+                    &format!("{side:?} {c:?} at {p:?}"),
+                );
             }
             let size = b.bbox().diagonal();
             if c.dist > 1e-4 * size.max(1.0) {
-                let Some(w) = watch(data, "winding", || heartwood::audit::winding(&b, p)) else { return };
+                let Some(w) = watch(data, "winding", || heartwood::audit::winding(&b, p)) else {
+                    return;
+                };
                 if (w > 0.5) != (side == query::Side::In) {
-                    self.fault(&format!("contains is wrong {}", kinds(&[&b])), &format!("{side:?} at {p:?}, but the winding is {w}"));
+                    self.fault(
+                        &format!("contains is wrong {}", kinds(&[&b])),
+                        &format!("{side:?} at {p:?}, but the winding is {w}"),
+                    );
                 }
                 if c.dist > p.dist(b.bbox().center()) + size {
-                    self.fault(&format!("closest_point is far {}", kinds(&[&b])), &format!("{c:?} from {p:?}"));
+                    self.fault(
+                        &format!("closest_point is far {}", kinds(&[&b])),
+                        &format!("{c:?} from {p:?}"),
+                    );
                 }
             }
         }
@@ -468,14 +545,20 @@ impl State<'_> {
             let first = watch(data, "first_hit", || query::first_hit(&b, p, d));
             if let (Some(hits), Some(first)) = (hits, first) {
                 if hits.windows(2).any(|w| w[0].enters == w[1].enters || w[0].t > w[1].t) {
-                    self.fault(&format!("ray hits do not take turns {}", kinds(&[&b])), &format!("{hits:?}"));
+                    self.fault(
+                        &format!("ray hits do not take turns {}", kinds(&[&b])),
+                        &format!("{hits:?}"),
+                    );
                 } else if hits.last().is_some_and(|h| h.enters) {
                     self.fault(&format!("ray ends inside {}", kinds(&[&b])), &format!("{hits:?}"));
                 }
                 match (hits.first(), first) {
                     (None, None) => {}
                     (Some(a), Some(b)) if (a.t - b.t).abs() <= 1e-6 => {}
-                    (x, y) => self.fault(&format!("first_hit is not the first of ray {}", kinds(&[&b])), &format!("{x:?} {y:?}")),
+                    (x, y) => self.fault(
+                        &format!("first_hit is not the first of ray {}", kinds(&[&b])),
+                        &format!("{x:?} {y:?}"),
+                    ),
                 }
             }
         }
@@ -522,7 +605,10 @@ impl State<'_> {
                     && !spread(&b)
                     && (x + y - m.volume).abs() > 1e-7 * m.volume + 1e-6 * m.area + 1e-9
                 {
-                    self.fault(&format!("split parts do not add up {}", kinds(&[&b])), &format!("{x} and {y} of {}", m.volume));
+                    self.fault(
+                        &format!("split parts do not add up {}", kinds(&[&b])),
+                        &format!("{x} and {y} of {}", m.volume),
+                    );
                 }
             }
             Some(Err(e)) => self.refused(&format!("split of {}", kinds(&[&b])), &e),
@@ -544,33 +630,54 @@ impl State<'_> {
             None => return,
         };
         if !(d.dist >= 0.0) || (d.clash == Clash::Apart) != (d.dist > 0.0) {
-            self.fault(&format!("distance contradicts itself {}", kinds(&[&a, &b])), &format!("{d:?}"));
+            self.fault(
+                &format!("distance contradicts itself {}", kinds(&[&a, &b])),
+                &format!("{d:?}"),
+            );
         }
         if d.clash == Clash::Apart && (d.p[0].dist(d.p[1]) - d.dist).abs() > 1e-6 {
-            self.fault(&format!("distance is not that of its points {}", kinds(&[&a, &b])), &format!("{d:?}"));
+            self.fault(
+                &format!("distance is not that of its points {}", kinds(&[&a, &b])),
+                &format!("{d:?}"),
+            );
         }
         match watch(data, "distance the other way", || distance(&b, &a)) {
             Some(Ok(e)) if e.dist.to_bits() != d.dist.to_bits() || e.clash != d.clash => {
-                self.fault(&format!("distance depends on the order {}", kinds(&[&a, &b])), &format!("{d:?} {e:?}"));
+                self.fault(
+                    &format!("distance depends on the order {}", kinds(&[&a, &b])),
+                    &format!("{d:?} {e:?}"),
+                );
             }
             _ => {}
         }
         if let Some(Ok(e)) = watch(data, "clash", || clash(&a, &b))
             && e != d.clash
         {
-            self.fault(&format!("clash and distance disagree {}", kinds(&[&a, &b])), &format!("{e:?} {d:?}"));
+            self.fault(
+                &format!("clash and distance disagree {}", kinds(&[&a, &b])),
+                &format!("{e:?} {d:?}"),
+            );
         }
         if let Some(Ok(x)) = watch(data, "closer_than", || closer_than(&a, &b, c))
             && (d.dist - c).abs() > 1e-6
             && x != (d.dist < c)
         {
-            self.fault(&format!("closer_than and distance disagree {}", kinds(&[&a, &b])), &format!("{x} for {c}, but {d:?}"));
+            self.fault(
+                &format!("closer_than and distance disagree {}", kinds(&[&a, &b])),
+                &format!("{x} for {c}, but {d:?}"),
+            );
         }
         // No corner of one body is closer to the other than the distance.
         for (_, v) in a.vertices().take(8) {
-            let Some(Some(near)) = watch(data, "closest_point", || query::closest_point(&b, v.p)) else { continue };
+            let Some(Some(near)) = watch(data, "closest_point", || query::closest_point(&b, v.p))
+            else {
+                continue;
+            };
             if near.dist < d.dist - 1e-6 {
-                self.fault(&format!("distance is too large {}", kinds(&[&a, &b])), &format!("{d:?}, but {near:?}"));
+                self.fault(
+                    &format!("distance is too large {}", kinds(&[&a, &b])),
+                    &format!("{d:?}, but {near:?}"),
+                );
                 break;
             }
         }
@@ -596,25 +703,40 @@ impl State<'_> {
         let Some(b) = self.pick() else { return };
         let same = watch(self.data, "save", || {
             let bytes = save::Writer::new().add(&b, "a");
-            let c = save::read(&bytes).map_err(|e| e.to_string())?.body(0).map_err(|e| e.to_string())?;
-            if save::Writer::new().add(&c, "a") == bytes { Ok(()) } else { Err("other bytes".to_string()) }
+            let c = save::read(&bytes)
+                .map_err(|e| e.to_string())?
+                .body(0)
+                .map_err(|e| e.to_string())?;
+            if save::Writer::new().add(&c, "a") == bytes {
+                Ok(())
+            } else {
+                Err("other bytes".to_string())
+            }
         });
         if let Some(Err(e)) = same {
             self.fault("save does not give the body back", &e);
         }
         let mut out = Vec::new();
-        let opts = heartwood_step::WriteOptions { time: Some("2026-01-01T00:00:00".into()), ..Default::default() };
+        let opts = heartwood_step::WriteOptions {
+            time: Some("2026-01-01T00:00:00".into()),
+            ..Default::default()
+        };
         let done = watch(self.data, "write STEP", || heartwood_step::write(&[&b], &opts, &mut out));
         let Some(Ok(notes)) = done else { return };
         match watch(self.data, "read STEP", || heartwood_step::read(&out)) {
             Some(Err(e)) => self.fault("STEP that was written cannot be read", &e.to_string()),
             Some(Ok(i)) if i.warnings.is_empty() && notes.is_empty() => {
-                let v = watch(self.data, "volume", || (mass::mass(&b), i.bodies.iter().map(mass::volume).sum::<f64>()));
+                let v = watch(self.data, "volume", || {
+                    (mass::mass(&b), i.bodies.iter().map(mass::volume).sum::<f64>())
+                });
                 if let Some((m, w)) = v
                     && !spread(&b)
                     && !((m.volume - w).abs() <= 1e-6 * m.volume.abs() + 2e-6 * m.area + 1e-9)
                 {
-                    self.fault(&format!("STEP changes the volume {}", kinds(&[&b])), &format!("{} became {w}", m.volume));
+                    self.fault(
+                        &format!("STEP changes the volume {}", kinds(&[&b])),
+                        &format!("{} became {w}", m.volume),
+                    );
                 }
             }
             Some(Ok(i)) => {
@@ -657,7 +779,15 @@ fn draw(d: &mut Draw, s: &mut Source) {
                     2 => _ = d.arc_through(s.flat(), s.flat()),
                     3 => _ = d.arc_to(s.flat(), s.flat(), turn),
                     4 => _ = d.tangent_arc_to(s.flat()),
-                    _ => _ = d.ellipse_arc_to(s.flat(), (s.any(), s.any()), s.angle(), s.flat(), turn),
+                    _ => {
+                        _ = d.ellipse_arc_to(
+                            s.flat(),
+                            (s.any(), s.any()),
+                            s.angle(),
+                            s.flat(),
+                            turn,
+                        )
+                    }
                 }
             }
             d.close();
@@ -695,16 +825,30 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let world = [0u8, 0, 1];
     let at = |x: u8, y: u8, z: u8| [4u8, x, y, z, 0, 1];
     let mut out = Vec::new();
-    let shapes: Vec<Vec<u8>> = (0..6u8).map(|k| [&[k][..], &world, &[30, 24, 26, 0]].concat()).collect();
-    let extra = [vec![17, 0, 1], vec![22, 0, 0], vec![24, 0, 4, 22, 23, 24, 1, 22], vec![26, 0, 1, 22, 1, 22]];
-    let last = [vec![27, 0, 3, 23, 3, 22], vec![28, 0, 1, 25], vec![31, 0], vec![21, 0], vec![30, 25, 0, 0]];
+    let shapes: Vec<Vec<u8>> =
+        (0..6u8).map(|k| [&[k][..], &world, &[30, 24, 26, 0]].concat()).collect();
+    let extra = [
+        vec![17, 0, 1],
+        vec![22, 0, 0],
+        vec![24, 0, 4, 22, 23, 24, 1, 22],
+        vec![26, 0, 1, 22, 1, 22],
+    ];
+    let last = [
+        vec![27, 0, 3, 23, 3, 22],
+        vec![28, 0, 1, 25],
+        vec![31, 0],
+        vec![21, 0],
+        vec![30, 25, 0, 0],
+    ];
     for (i, a) in shapes.iter().enumerate() {
         for k in 0..6u8 {
             // Without the byte after the sizes, except for the cone that reads it.
-            let cut = |v: &[u8], k: usize| if k == 3 { v.to_vec() } else { v[..v.len() - 1].to_vec() };
+            let cut =
+                |v: &[u8], k: usize| if k == 3 { v.to_vec() } else { v[..v.len() - 1].to_vec() };
             let b = [&[k][..], &at(22, 21, 23), &[24, 26, 28, 0]].concat();
             let op = extra.iter().chain(&last).nth((i * 6 + k as usize) % 9).unwrap();
-            let script = [cut(a, i), cut(&b, k as usize), vec![11 + k % 3, 0, 1], op.clone()].concat();
+            let script =
+                [cut(a, i), cut(&b, k as usize), vec![11 + k % 3, 0, 1], op.clone()].concat();
             out.push((format!("pair-{i}-{k}"), script));
         }
     }
