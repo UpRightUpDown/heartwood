@@ -3,7 +3,7 @@
 //!
 //! `cargo test -p heartwood --test found_by_fuzzing -- --ignored` runs them.
 
-use heartwood::audit::{audit_body, winding};
+use heartwood::audit::{Rng, audit_body, winding};
 use heartwood::boolean::{intersect, subtract, union};
 use heartwood::convert::to_nurbs;
 use heartwood::mass::{mass, volume};
@@ -184,6 +184,23 @@ fn points_on_the_axis_are_outside_for_the_audit() {
         winding(&b, p)
     });
     assert!(found.iter().all(|w| w.abs() < 1e-6), "{found:?}");
+    // Inside of a free-form ball, below its pole, the audit says -1.
+    let ball = to_nurbs(&sphere(&Frame::WORLD.at(vec3(36.0, 1.0, 1.0)), 1.0)).unwrap();
+    assert!((winding(&ball, vec3(36.0, 1.0, 1.99)) - 1.0).abs() < 1e-6);
+}
+
+/// The radii of this cone differ by little more than the tolerance, so its tip is 257
+/// kilometres away. With a difference of 1e-6 no point is wrong.
+#[test]
+#[ignore = "contains, query.rs, for a cone whose tip is very far away; primitives.rs:85 could make a cylinder"]
+fn points_in_a_cone_that_is_nearly_a_cylinder_are_told_apart() {
+    let f = Frame::from_zx(vec3(6.0, 6.0, 6.0), vec3(-1.0, -1.0, -1.0), vec3(2.0, -1.0, -1.0));
+    let c = cone(&f, 6.0, 6.0 + 1.4e-7, 6.0);
+    let mut rng = Rng::new(3);
+    let mut any = || 14.0 * rng.unit() - 3.0;
+    let points: Vec<Vec3> = (0..3000).map(|_| vec3(any(), any(), any())).collect();
+    let wrong = |p: &&Vec3| (contains(&c, **p, 1e-7) == Side::In) != (winding(&c, **p) > 0.5);
+    assert_eq!(points.iter().filter(wrong).count(), 0);
 }
 
 #[test]
