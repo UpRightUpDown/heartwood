@@ -87,6 +87,18 @@ class Drawings(unittest.TestCase):
         self.area(hw.Profile().move_to(0, 0).arc_to(6, 0, radius=3).close(), 4.5 * PI)
         self.area(hw.Profile().move_to(0, 0).arc_to(end=(6, 0), radius=3).close(), 4.5 * PI)
 
+    def test_an_arc_that_meets_the_axis_at_an_angle(self):
+        """The dented bottom of a bottle."""
+        outline = hw.Profile(hw.Frame.XZ).move_to(0, 4).arc_through((16, 2.5), (26, 0))
+        cup = hw.revolve(outline.line_to(26, 20).line_to(0, 20).close(), (0, 0, 1))
+        cup.check()
+        # The circle through the three points, and rings below the arc by Simpson's rule.
+        x, z, r = -0.1, -83.15, math.hypot(0.1, 87.15)
+        ring = lambda q: q * (20 - z - math.sqrt(r**2 - (q - x) ** 2))
+        n = 200
+        parts = [ring(26 * i / n) * (1 if i in (0, n) else 2 + 2 * (i % 2)) for i in range(n + 1)]
+        self.assertAlmostEqual(cup.volume, 2 * PI * 26 / (3 * n) * sum(parts), 5)
+
     def test_regular_polygons(self):
         for turn in (0, 0.3):
             p = hw.Profile().regular_polygon((5, 5), 6, across_flats=18, tilt=turn)

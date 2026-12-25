@@ -14,11 +14,6 @@ P = hw.Profile
 LOOSE = Path(__file__).resolve().parents[2] / "crates/heartwood-step/tests/data/loose.step"
 
 
-def bottle_bottom():
-    outline = P(hw.Frame.XZ).move_to(0, 4).arc_through((16, 2.5), (26, 0))
-    return hw.revolve(outline.line_to(26, 20).line_to(0, 20).close(), (0, 0, 1))
-
-
 class Messages(unittest.TestCase):
     #: Words of ctypes and of Python's own conversions, which say nothing to a caller.
     FOREIGN = ("ctypes", "c_double", "argument 1", "argument 2", "Array_", "real number")
@@ -77,7 +72,8 @@ class Messages(unittest.TestCase):
             (hw.SweepError, "the draft of 1 radians, which is 57.2958 degrees, uses up segment 0 of "
              "wire 0, the line from (0, 0) to (5, 0) at the height 1.6052, but the height is 10",
              lambda: hw.extrude(square, 10, draft=1)),
-            (hw.SweepError, "Put the centre of the arc on the axis", bottle_bottom),
+            (hw.SweepError, "touches the axis other than with an end at an angle",
+             lambda: hw.revolve(P().circle((5, 0), 5), (0, 1, 0))),
             (hw.SweepError, "is on the other side of the axis through (0, 0, 0) along (0, 1, 0)",
              lambda: hw.revolve(P().circle((1, 0), 3), (0, 1, 0))),
             (hw.SweepError, "whose normal is (0, 0, 1)", lambda: hw.extrude(square, (1, 0, 0))),
