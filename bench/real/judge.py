@@ -198,17 +198,19 @@ def facts(record):
                 votes, n = [], [us.v, w]
                 for k in (ours, theirs):
                     has = [l for l in (k.get(i, name) for name in ("mesh", "fine", "tie")) if l and "volume" in l and l.get("closed") is not False and not l["bad"]]
-                    if len(has) < 2: votes.append(None); continue
+                    if not has: votes.append(None); continue
                     x = has[-1]["volume"]; n.append(x)
-                    # Triangles inside a round face fall short. As long as finer ones still change the
-                    # volume by as much as the kernels differ, they cannot tell.
-                    if abs(x - has[-2]["volume"]) > gap: votes.append(None); continue
+                    # Triangles inside a round face fall short, by the chord times the area at most. They can
+                    # tell when that is little beside the gap, or when finer ones changed the volume by less.
+                    settled = has[-1]["chord"] * us.a < gap / 3 or len(has) > 1 and abs(x - has[-2]["volume"]) < gap
+                    if not settled: votes.append(None); continue
                     votes.append("ours" if abs(x - us.v) < gap / 3 else "theirs" if abs(x - w) < gap / 3 else None)
                 told = set(votes) - {None}
                 if told == {"ours"}: add("ours", i, "mass", "right"); add("theirs", i, "mass", "wrong", "the volume", numbers=n)
                 elif told == {"theirs"}: add("ours", i, "mass", "wrong", "the volume", numbers=n); add("theirs", i, "mass", "right")
                 else:
-                    why = "the volumes differ, and the triangles of each kernel agree with their own" if told else "the volumes differ, and the triangles do not tell"
+                    why = "the triangles of each kernel agree with their own" if told else "the triangles do not tell" if len(n) > 2 else "there are no triangles of this solid"
+                    why = "the volumes differ, and " + why
                     add("ours", i, "mass", "unclear", why, numbers=n); add("theirs", i, "mass", "unclear", "", numbers=n)
 
         for who, k in (("ours", ours), ("theirs", theirs)):
@@ -253,8 +255,13 @@ def cut(solid, a, b, who):
 
 def apart(solid, a, b, who):
     mine, other = (a, b) if who == "ours" else (b, a)
-    if not other or "dist" not in other: return "unclear", "the other kernel has no distance"
     room = 1e-6 * solid.size + 2 * solid.off + 1e-7
-    # Both kernels name two points, so the smaller distance is one that exists.
-    if mine["dist"] > other["dist"] + room: return "wrong", "there is a smaller distance"
+    # The copy lies so far beside the solid that this much is free between their boxes.
+    free = 0.05 * solid.size - room
+    if mine["dist"] < free: return "wrong", "the distance is smaller than the gap between the boxes"
+    if not other or "dist" not in other or other["dist"] < free: return "unclear", "the other kernel has no distance"
+    # Both kernels name two points, so the smaller distance is one that exists. But a point on
+    # an edge may lie off the surface, as far as the reader accepts it.
+    if mine["dist"] > other["dist"] + room + 0.01: return "wrong", "there is a smaller distance"
+    if mine["dist"] > other["dist"] + room: return "unclear", "the other distance is smaller by less than edges may lie off their faces"
     return "right", ""

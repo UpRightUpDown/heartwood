@@ -178,11 +178,11 @@ def one(binary, occt, source, name, path, most):
     out = dict(source=source, name=name, file=header(path))
     out["ours"] = ours = heartwood(binary, path, "--most", str(most))
     out["file"]["left"] = left_out(path, ours)
-    solids, by = [], {l["step"]: l for l in ours if "step" in l}
-    for l in ours:
-        if "solid" in l:
-            m = by.get(f"{l['solid']}/mass", {})
-            solids.append(dict(box=l["box"], volume=m.get("volume"), centroid=m.get("centroid")))
+    by = {l["step"]: l for l in ours if "step" in l}
+    # A process that started again says the solids in another order.
+    boxes = sorted((l["solid"], l["box"]) for l in ours if "solid" in l)
+    masses = [by.get(f"{i}/mass", {}) for i, _ in boxes]
+    solids = [dict(box=b, volume=m.get("volume"), centroid=m.get("centroid")) for (_, b), m in zip(boxes, masses)]
     work = sorted({int(s.split("/")[0]) for s in by if s.endswith("/mesh")})
     out["theirs"] = theirs = occt.run(path, solids, work or list(range(most)))
     tie = disputed(solids, theirs)
@@ -196,13 +196,13 @@ def one(binary, occt, source, name, path, most):
 
 
 def disputed(solids, theirs):
-    """At most three solids whose volumes differ between the kernels."""
+    """The twelve solids whose volumes differ most between the kernels."""
     by, out = {l["step"]: l for l in theirs if "step" in l}, []
     for i, j in next((l["match"] for l in theirs if "match" in l), []):
         v, exact = solids[i]["volume"], by.get(f"{i}/exact", {}).get("volume")
         w = exact if exact is not None else by.get(f"{j}/mass", {}).get("volume")
         if v is not None and w is not None and abs(v - w) > 5e-6 * abs(w): out.append((-abs(v / w - 1) if w else -1.0, i))
-    return [i for _, i in sorted(out)[:3]]
+    return [i for _, i in sorted(out)[:12]]
 
 
 def prepare():

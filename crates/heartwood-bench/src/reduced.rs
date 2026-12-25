@@ -73,6 +73,38 @@ fn rod_with_a_dimple(r: f64) -> Outcome {
     judge("the rod, turned", &b.transformed(&turn), volume)
 }
 
+/// The file of an egg: a ball of radius 4, pulled to a half height of 6. Its only face is a
+/// spline curve turned about the axis, as other programs write it, and the kernel keeps it as
+/// a free-form surface with two poles. The cut goes through both, `turn` radians beside the seam.
+fn egg(turn: f64) -> Outcome {
+    let (r, h, s) = (4.0, 6.0, std::f64::consts::FRAC_1_SQRT_2);
+    let text = file_of(&primitives::sphere(&Frame::WORLD, r))?;
+    let ball = text.lines().find(|l| l.contains("=SPHERICAL_SURFACE(")).ok_or("no ball")?;
+    let name = ball.split_once('=').ok_or("no name")?.0;
+    let mut surface = String::new();
+    for (k, (x, z)) in [(0.0, -h), (r, -h), (r, 0.0), (r, h), (0.0, h)].iter().enumerate() {
+        surface += &format!("#{}=CARTESIAN_POINT('',({x:?},0.,{z:?}));\n", 90001 + k);
+    }
+    surface += &format!(
+        "#90006=(BOUNDED_CURVE()B_SPLINE_CURVE(2,(#90001,#90002,#90003,#90004,#90005),\
+.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,2,3),(0.,1.,2.),.UNSPECIFIED.)CURVE()\
+GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{s:?},1.,{s:?},1.))\
+REPRESENTATION_ITEM(''));
+#90007=CARTESIAN_POINT('',(0.,0.,0.));
+#90008=DIRECTION('',(0.,0.,1.));
+#90009=AXIS1_PLACEMENT('',#90007,#90008);
+{name}=SURFACE_OF_REVOLUTION('',#90006,#90009);"
+    );
+    let import = heartwood_step::read(text.replace(ball, &surface).as_bytes());
+    let import = import.map_err(|e| format!("read: {e}"))?;
+    let b = import.bodies.first().ok_or("read: the solid was left out")?;
+    let b = b.transformed(&Transform::rotate(Vec3::ZERO, Vec3::Z, turn));
+    judge("the egg", &b, std::f64::consts::PI * 4.0 / 3.0 * r * r * h)?;
+    let beside = half().transformed(&Transform::translate(vec3(0.0, 0.5, 0.0)));
+    cut_and_join(&b, &beside).map_err(|e| format!("beside the axis: {e}"))?;
+    cut_and_join(&b, &half()).map_err(|e| format!("through the axis: {e}"))
+}
+
 /// A plate with a blind slot and a narrower pin in the middle of it, and its copy moved so
 /// that the slot of the copy ends inside the pin.
 fn pin_in_a_blind_slot() -> Outcome {
@@ -213,6 +245,10 @@ fn cases() -> Vec<Case> {
     one("a file of a rod whose end is half a ring without a hole", || rod_with_a_dimple(2.54));
     one("a pin in a blind slot, and its copy moved along the slot", pin_in_a_blind_slot);
     one("a shaft that gets thinner by 0.001 mm, with a hole across", shaft_with_a_hole_across);
+    one("a file of an egg with a free-form face, cut through its axis and its seam", || egg(0.0));
+    one("a file of an egg with a free-form face, cut through its axis beside the seam", || {
+        egg(0.5)
+    });
     one("a file in which a plane lies beside its edges", plane_beside_its_edges);
     all
 }
