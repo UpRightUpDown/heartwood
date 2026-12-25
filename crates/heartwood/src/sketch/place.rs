@@ -15,11 +15,13 @@
 //! the next. So the first piece is the one whose near side lies behind no other.
 //!
 //! **Two answers.** The same is asked once more with a line that goes up. The two lines
-//! meet different pieces at different places. If the answers differ there is none.
+//! meet different pieces at different places. If the answers differ there is none. If a
+//! line has no answer, as next to a place where two curves touch, winding numbers have one.
 
 use super::curve::{closest, noise};
 use super::map::{Half, Map};
 use super::tree::Rect;
+use super::wind::winding;
 use crate::TOL;
 use crate::math::Vec2;
 use crate::math::vec::vec2;
@@ -44,8 +46,9 @@ enum Look {
 }
 
 /// The first pieces to the left of a point and above it, each as the half that has the
-/// point on its left. `None` inside when there is no such piece.
-pub(super) type Around = [Option<Half>; 2];
+/// point on its left. `None` inside when there is no such piece, and outside when no line
+/// gives a clear answer.
+pub(super) type Around = [Option<Option<Half>>; 2];
 
 impl Map {
     /// The distance from `p` to the nearest piece, or `cap` if that is less.
@@ -69,15 +72,13 @@ impl Map {
     /// What lies to the left of `p` and above it. `room` is a distance from `p` that no
     /// piece reaches, and `side` names the face or the loop to the left of a half. No
     /// piece to be skipped may lie above any point just left of `p`.
-    ///
-    /// `None` when no line gives a clear answer.
     pub(super) fn around(
         &self,
         p: Vec2,
         room: f64,
         side: &dyn Fn(Half) -> u32,
         skip: &dyn Fn(usize) -> bool,
-    ) -> Option<Around> {
+    ) -> Around {
         let first = |up: bool| {
             MOVES.iter().find_map(|&k| {
                 let by = 0.9 * room * k;
@@ -89,7 +90,28 @@ impl Map {
                 }
             })
         };
-        Some([first(false)?, first(true)?])
+        [first(false), first(true)]
+    }
+
+    /// The loop around the point `p`, by winding numbers. `None` inside when there is
+    /// none. This looks at every loop, and is asked when the lines give no answer.
+    ///
+    /// Loops with an area lie side by side or within each other, so of those that go
+    /// around the point the smallest is the closest one. The point must have room.
+    pub(super) fn inmost(&self, p: Vec2, skip: &dyn Fn(usize) -> bool) -> Option<Option<u32>> {
+        let mut best: Option<(f64, u32)> = None;
+        for (l, &(start, area)) in self.loops.iter().enumerate() {
+            if area <= 0.0 || skip(start as usize / 2) {
+                continue;
+            }
+            match winding(self, &self.way(start), p)? {
+                0 => {}
+                1 if best.is_none_or(|b| area < b.0) => best = Some((area, l as u32)),
+                1 => {}
+                _ => return None,
+            }
+        }
+        Some(best.map(|b| b.1))
     }
 
     /// The first piece on a line from `p` to the left, or upwards.

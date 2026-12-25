@@ -437,10 +437,17 @@ impl Map {
             let b = rect(&first.seg);
             let cap = (b.hi.x - b.lo.x).max(b.hi.y - b.lo.y).max(1e3 * TOL);
             let room = self.room(p, cap, own);
-            let found = self.around(p, room, &|h| of[h as usize], &own).ok_or(failed)?;
+            let found = self.around(p, room, &|h| of[h as usize], &own);
             // Just left of the point nothing above is of this group, since the group
             // reaches no farther. So both pieces belong to groups that have a face.
-            let [face, again] = found.map(|h| h.map_or(0, |h| face_of[of[h as usize] as usize]));
+            let mut said =
+                found.map(|x| x.map(|h| h.map_or(0, |h| face_of[of[h as usize] as usize])));
+            if said.contains(&None) {
+                let l = self.inmost(p, &own).ok_or(failed)?;
+                let face = l.map_or(0, |l| face_of[l as usize]);
+                said = said.map(|x| x.or(Some(face)));
+            }
+            let [Some(face), Some(again)] = said else { return Err(failed) };
             if face == NONE || face != again {
                 return Err(failed);
             }
@@ -472,10 +479,7 @@ impl Map {
             if !twice {
                 continue;
             }
-            let mut way = vec![start];
-            while self.next[way[way.len() - 1] as usize] != start {
-                way.push(self.next[way[way.len() - 1] as usize]);
-            }
+            let way = self.way(start);
             let mut rings: Vec<Vec<Half>> = Vec::new();
             untie(self, way, &mut |ring| rings.push(ring));
             let areas: Vec<f64> = rings.iter().map(|r| self.area(r)).collect();
@@ -523,6 +527,15 @@ impl Map {
         Ok(())
     }
 
+    /// All halves of the loop that `start` is in.
+    pub fn way(&self, start: Half) -> Vec<Half> {
+        let mut way = vec![start];
+        while self.next[way[way.len() - 1] as usize] != start {
+            way.push(self.next[way[way.len() - 1] as usize]);
+        }
+        way
+    }
+
     /// The area to the left of a closed way.
     pub fn area(&self, way: &[Half]) -> f64 {
         let o = self.at[self.origin(way[0]) as usize];
@@ -566,11 +579,18 @@ impl Map {
         let whole = self.tree().whole();
         let cap = 0.01 * (whole.hi.x - whole.lo.x + whole.hi.y - whole.lo.y) + 1e3 * TOL;
         let room = self.room(p, cap, all);
-        let face = |h: Option<Half>| h.map_or(0, |h| self.face[h as usize]);
-        if let Some([a, b]) = self.around(p, room, &|h| self.face[h as usize], &all)
-            && face(a) == face(b)
+        let found = self.around(p, room, &|h| self.face[h as usize], &all);
+        let mut said = found.map(|x| x.map(|h| h.map_or(0, |h| self.face[h as usize])));
+        if said.contains(&None) {
+            let face =
+                |l: Option<u32>| l.map_or(0, |l| self.face[self.loops[l as usize].0 as usize]);
+            let inner = self.inmost(p, &all).map(face);
+            said = said.map(|x| x.or(inner));
+        }
+        if let [Some(a), Some(b)] = said
+            && a == b
         {
-            return Spot::Face(face(a));
+            return Spot::Face(a);
         }
         let off = |e: usize| dist(closest(&self.edges[e].seg, p).1, p);
         let near = (0..self.edges.len())
