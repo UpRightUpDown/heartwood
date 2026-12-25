@@ -487,3 +487,45 @@ fn closest_points_of_single_edges() {
         assert_eq!(matches!(c.on, Entity::Vertex(_)), corner);
     }
 }
+
+/// Balls about as large as the cells that a body keeps for its points. The surface of a
+/// ball around the middle of a cell reaches into the corners of the cell only.
+#[test]
+fn points_next_to_balls_as_large_as_a_cell() {
+    let mut r = Rng::new(31);
+    let mut all = Body::new();
+    let mut balls = Vec::new();
+    for i in 0..64 {
+        let mut u = || r.unit() - 0.5;
+        let grid = vec3((i % 4) as f64, (i / 4 % 4) as f64, (i / 16) as f64) * 2.4;
+        let (o, radius) = (grid + vec3(u(), u(), u()) * 0.4, 0.8 + 0.4 * u());
+        all.append(&sphere(&W.at(o), radius));
+        balls.push((o, radius));
+    }
+    let mut points = Vec::new();
+    for i in 0..60_000 {
+        let (o, radius) = balls[i % 64];
+        let way = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+        let p = o + way * (radius + 0.3 * (r.unit() - 0.5));
+        let deep = balls.iter().map(|(o, r)| o.dist(p) - r).fold(f64::INFINITY, f64::min);
+        points.push((p, if deep < 0.0 { Side::In } else { Side::Out }));
+    }
+    let got = contains_many(&all, &points.iter().map(|p| p.0).collect::<Vec<_>>(), 1e-12);
+    for ((p, want), got) in points.iter().zip(got) {
+        assert_eq!(got, *want, "{p:?}");
+    }
+}
+
+/// On a cone that falls by 1e-3 over a radius of 1, a place that is 5e-5 inside its rim
+/// is only 5e-8 higher. It is on the face all the same.
+#[test]
+fn a_place_near_the_rim_of_a_flat_cone() {
+    let b = cone(&W, 1.0, 0.0, 1e-3);
+    let round = b.faces().find(|f| !f.1.surface.is_plane()).unwrap();
+    for x in [5e-5, 2e-5, 5e-6] {
+        let foot = vec3(1.0 - x, 0.0, 1e-3 * x);
+        let c = closest_point(&b, foot + round.1.normal(foot) * 0.1).unwrap();
+        assert_eq!(c.on, Entity::Face(round.0), "{x}");
+        assert!(c.p.dist(foot) < 1e-10, "{x}: {c:?}");
+    }
+}
