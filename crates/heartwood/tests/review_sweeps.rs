@@ -122,6 +122,29 @@ fn rings_with_a_small_gap() {
     refused("ring", ring(48, 1e-3).0);
 }
 
+/// The same with a profile that leans against the path, so that the wall runs into its
+/// ends at a slant.
+#[test]
+fn leaning_rings_with_a_small_gap() {
+    let (big, mut made) = (10.0, 0);
+    for lean in [0.05, 0.1, 0.2, 0.4, 0.7, 1.0] {
+        for gap in [1e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 0.1, 0.5] {
+            let turns = 1.0 - gap / (TAU * big);
+            let h = Helix::new(W, big, 0.0, turns);
+            let s = h.start_frame();
+            for way in [s.x, s.y] {
+                let g = Frame::from_z(s.o, s.z + way * lean);
+                // A leaning ring with a gap that is closed at one side is refused.
+                let Ok(b) = coil(&circle(g, 1.0), &h) else { continue };
+                made += 1;
+                let want = PI * g.z.dot(s.z) * TAU * big * turns;
+                sound(&b, want, 1e-7, &format!("lean {lean} along {way:?}, gap {gap:e}"));
+            }
+        }
+    }
+    assert!(made >= 50, "only {made} of 96 could be made");
+}
+
 /// A turn that almost comes round, of a curve that ends on the axis. The two ends meet
 /// there, and next to it they are closer than any margin.
 #[test]

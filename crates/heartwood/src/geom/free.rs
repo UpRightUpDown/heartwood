@@ -221,17 +221,17 @@ impl Free {
                 _ => return None,
             }
         }
-        // The frame stands on the middle.
-        let m = vec2(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
-        let stands = s.eval(m.x, m.y).dist(frame.o) <= 1e-6 * size + slack
-            && s.normal(m.x, m.y).dot(frame.z) > 1.0 - 1e-6;
-        (stands && known == poles.len()).then(|| Free {
-            s,
-            frame,
-            poles: poles.into(),
-            border,
-            tree: OnceLock::new(),
-        })
+        if known != poles.len() {
+            return None;
+        }
+        let free = Free { s, frame, poles: poles.into(), border, tree: OnceLock::new() };
+        // The frame stands on the middle, or beside it when there is no normal there.
+        let stands = |m: Vec2| {
+            free.eval(m).dist(frame.o) <= 1e-6 * size + slack
+                && free.s.normal(m.x, m.y).dot(frame.z) > 1.0 - 1e-6
+        };
+        let middle = vec2(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+        (stands(middle) || stands(free.foot_of(frame.o, None))).then_some(free)
     }
 
     pub fn surface(&self) -> &NurbsSurface {
@@ -1038,15 +1038,14 @@ fn with_clear_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
     let (mut t, mut grow) = with_margin(&s, poles);
     for (along_v, i) in [(false, 0), (true, 2)] {
         let by = grow[i] + grow[i + 1];
-        // Ends that touch keep the margins, as no margin is small enough for them.
-        if by == 0.0
-            || ends_apart(&t, along_v, [grow[i], grow[i + 1]], poles)
-            || !ends_apart(&s, along_v, [0.0; 2], poles)
-        {
+        if by == 0.0 || ends_apart(&t, along_v, [grow[i], grow[i + 1]], poles) {
             continue;
         }
+        // Where not even the bare ends are proved apart, no margin will be. They may
+        // touch, or the proof is too coarse for their gap, so they get none.
+        let first = if ends_apart(&s, along_v, [0.0; 2], poles) { 0 } else { 8 };
         let mut less = facing(&s, along_v) / (8.0 * by);
-        for round in 0..=8 {
+        for round in first..=8 {
             let k = if round < 8 { less.min(0.25) } else { 0.0 };
             (grow[i], grow[i + 1]) = (grow[i] * k, grow[i + 1] * k);
             less = 0.25;
@@ -1098,10 +1097,14 @@ fn ends_apart(t: &NurbsSurface, along_v: bool, by: [f64; 2], poles: &[Pole]) -> 
         if along_v { t.part(l, k, (a, b), x) } else { t.part(k, l, x, (a, b)) }
     };
     let net = |end, share, piece| part(end, share, piece).iter().map(at).collect::<Vec<Point>>();
+    // Square to the end, because the wall can run into it at a slant. A plane that leans
+    // like the wall does not fit into a narrow gap between two slanted ends.
     let outwards = |end: usize, (l, a, b): Piece| {
         let l = l as usize;
         let (x, y) = (here[end * n], other[l] + (other[l + 1] - other[l]) * 0.5 * (a + b));
-        let d = if along_v { t.d1(y, x).2 } else { t.d1(x, y).1 };
+        let (_, du, dv) = if along_v { t.d1(y, x) } else { t.d1(x, y) };
+        let (d, e) = if along_v { (dv, du) } else { (du, dv) };
+        let d = e.try_unit().map_or(d, |e| d.reject(e));
         d.try_unit().unwrap_or(Vec3::ZERO) * if end == 0 { -1.0 } else { 1.0 }
     };
     let middle = |p: &[Point]| p.iter().fold(Vec3::ZERO, |s, x| s + *x) / p.len() as f64;

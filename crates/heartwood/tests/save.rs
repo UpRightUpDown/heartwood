@@ -8,7 +8,8 @@ use common::{any_move, parts};
 use heartwood::audit::Rng;
 use heartwood::boolean::{subtract, union};
 use heartwood::convert::to_nurbs;
-use heartwood::geom::{Curve, Surface};
+use heartwood::direct::replace_surfaces;
+use heartwood::geom::{Curve, Surface, nurbs::NurbsSurface};
 use heartwood::mass::mass;
 use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives::*;
@@ -20,6 +21,33 @@ use std::sync::Arc;
 
 fn file(b: &Body) -> Vec<u8> {
     Writer::new().add(b, "part")
+}
+
+/// The parameters of this arch stand still along its middle line. There is no normal
+/// there, and the frame of the surface stands beside it.
+#[test]
+fn an_arch_that_stands_still_in_the_middle_comes_back() {
+    let choose = |n: i32, k: i32| (0..k).fold(1.0, |c, i| c * f64::from(n - i) / f64::from(i + 1));
+    let sign = |k: i32| if k % 2 == 0 { 1.0 } else { -1.0 };
+    // `(2t - 1)^3` and `(2t - 1)^6` as polynomials of degree 6.
+    let third = |i: i32| {
+        let part = |j: i32| -sign(j) * choose(3, j) * choose(3, i - j);
+        ((i - 3).max(0)..=i.min(3)).map(part).sum::<f64>() / choose(6, i)
+    };
+    let points = [-5.0, 5.0].into_iter().flat_map(|y| {
+        (0..=6).map(move |i| vec3(5.0 * third(i), y, 5.0 + 0.078125 * (1.0 - sign(i))))
+    });
+    let line = |n: usize, l: f64| [vec![0.0; n + 1], vec![l; n + 1]].concat();
+    let arch = NurbsSurface::new(6, 1, line(6, 1.0), line(1, 1.0), points.collect(), None).unwrap();
+    let block = block_between(Vec3::splat(-5.0), Vec3::splat(5.0));
+    let top = block.faces().find(|f| f.1.surface.dist(vec3(1.0, 2.0, 5.0)).abs() < 1e-9).unwrap().0;
+    let b = replace_surfaces(&block, &[(top, Surface::nurbs(&arch).unwrap())]).unwrap();
+    // A parabola fills two thirds of the box around it.
+    let want = 1000.0 + 100.0 * 0.078125 * 2.0 / 3.0;
+    assert!((mass(&b).volume - want).abs() < 1e-8 * want, "{}", mass(&b).volume);
+    check(&b, 1e-6).unwrap();
+    let c = load(&file(&b));
+    assert_eq!(mass(&c).volume, mass(&b).volume);
 }
 
 fn load(bytes: &[u8]) -> Body {

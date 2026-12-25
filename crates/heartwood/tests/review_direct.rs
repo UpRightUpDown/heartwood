@@ -16,6 +16,7 @@ use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Point, Transform, Vec3};
 use heartwood::primitives::*;
 use heartwood::query::{Side, closest_point, contains};
+use heartwood::sweep::{Profile, revolve};
 use heartwood::topo::{Body, Edge, FaceId, Loc, check};
 use std::f64::consts::PI;
 
@@ -255,6 +256,26 @@ fn parts_with_rings_change_as_if_built_that_way() {
     }
     assert!(wrong.is_empty(), "{} of {made} are wrong:\n{}", wrong.len(), wrong.join("\n"));
     assert!(made > 200, "only {made} edits were made");
+}
+
+/// The edge between a turned spline and a ball is run through the other way when the ball
+/// moves. The places that it keeps on the spline have to turn round with it.
+#[test]
+fn a_ball_in_a_turned_spline_moves() {
+    let side = Frame { o: Vec3::ZERO, x: Vec3::X, y: Vec3::Z, z: -Vec3::Y };
+    let mut d = Profile::on(side);
+    d.closed_spline(&[(7.0, 0.0), (5.2, 2.08), (2.88, 0.3), (4.6, -2.0)]);
+    let ring = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, 2.79).unwrap();
+    for r in [2.2, 2.4] {
+        let b = subtract(&ring, &ball(1.55, 0.41, 1.01, r)).unwrap();
+        for f in b.faces().map(|f| f.0) {
+            let by = Transform::translate(vec3(0.19, -0.056, -0.025));
+            if let Ok(c) = move_faces(&b, &[f], &by) {
+                check(&c, 1e-6).unwrap_or_else(|e| panic!("{r}, {f:?}: {e}"));
+                audit_body(&c).unwrap_or_else(|e| panic!("{r}, {f:?}: {e}"));
+            }
+        }
+    }
 }
 
 /// A round or chamfer at the mouth of a hole or the foot of a boss goes, and the sharp

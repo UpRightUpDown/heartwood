@@ -877,6 +877,11 @@ pub(super) fn reversed(c: &Curve, t0: f64, t1: f64) -> (Curve, f64, f64) {
             let mut s = (**s).clone();
             let len = s.domain().1;
             s.nodes.reverse();
+            // The places on free-form surfaces go with the nodes, and piece `k` lies
+            // between the nodes `k` and `k + 1`.
+            s.feet.reverse();
+            let last = s.nodes.len() as u32 - 2;
+            s.held = s.held.iter().rev().map(|k| last - k).collect();
             for n in &mut s.nodes {
                 n.t = len - n.t;
                 n.d = -n.d;
