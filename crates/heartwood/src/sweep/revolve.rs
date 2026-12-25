@@ -17,7 +17,8 @@ use std::sync::Arc;
 ///
 /// The axis must lie in the plane of the profile, and the profile on one side of
 /// it. The profile may touch the axis along segments or at corners. Those
-/// segments sweep out nothing, and the body is closed there.
+/// segments sweep out nothing, and the body is closed there. In a whole turn, a
+/// full circle may touch it too.
 pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Body, SweepError> {
     if !(angle.is_finite() && angle != 0.0 && angle.abs() <= TAU + 1e-9) {
         return Err(SweepError::BadAngle);
@@ -48,11 +49,11 @@ pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Bod
     }
     let x = -perp(y);
     let mut segs: Vec<Segment> = p.segs.iter().map(|s| s.seen_from(o, x, y)).collect();
-    settle(&mut segs)?;
+    let whole = (TAU - angle.abs()) * reach(&segs) <= EXACT;
+    settle(&mut segs, whole)?;
     let to_world = |d: Vec2| f.x * d.x + f.y * d.y;
     let start = Frame { o: f.o + to_world(o), x: to_world(x), y: to_world(y), z: f.z };
-    let reach = segs.iter().map(|s| s.farthest(vec2(1.0, 0.0)).x).fold(0.0, f64::max);
-    if (TAU - angle.abs()) * reach <= EXACT {
+    if whole {
         return limits::within_reach(full(&segs, &p.wires, &start)?);
     }
     // Turning against the axis is the same as starting at the far end.
@@ -69,11 +70,16 @@ fn turned(f: &Frame, angle: f64) -> Frame {
 }
 
 /// Puts corners that are next to the axis `x = 0` right on it, and refuses
-/// segments beyond it.
-fn settle(segs: &mut [Segment]) -> Result<(), SweepError> {
+/// segments beyond it. A full circle may touch the axis when the turn is a `whole`
+/// one, which makes a ring without a hole. It is then moved to touch it exactly.
+fn settle(segs: &mut [Segment], whole: bool) -> Result<(), SweepError> {
     for s in segs.iter_mut() {
         if s.farthest(vec2(-1.0, 0.0)).x < -TOL {
             return Err(SweepError::CrossesAxis(s.id));
+        }
+        if let Some(circle) = beside_axis(s).filter(|_| whole) {
+            *s = circle;
+            continue;
         }
         let snap = |p: Vec2| if p.x <= TOL { vec2(0.0, p.y) } else { p };
         let (a, b) = (snap(s.a), snap(s.b));
@@ -85,10 +91,22 @@ fn settle(segs: &mut [Segment]) -> Result<(), SweepError> {
         }
         *s = s.with_ends(a, b).ok_or(SweepError::TooThin(s.id))?;
     }
-    match segs.iter().find(|s| !s.is_line() && !clear(s, TOL)) {
+    let fine = |s: &Segment| s.is_line() || whole && beside_axis(s).is_some() || clear(s, TOL);
+    match segs.iter().find(|s| !fine(s)) {
         Some(s) => Err(SweepError::TouchesAxis(s.id)),
         None => Ok(()),
     }
+}
+
+/// A full circle that comes as close as `TOL` to the axis `x = 0`, moved so that its
+/// centre is exactly one radius from it.
+fn beside_axis(s: &Segment) -> Option<Segment> {
+    let Shape::Arc { c, r, sweep } = s.shape else { return None };
+    if !s.is_ring() || (c.x - r).abs() > TOL {
+        return None;
+    }
+    let a = vec2((s.a.x + r - c.x).max(0.0), s.a.y);
+    Some(Segment { a, b: a, shape: Shape::Arc { c: vec2(r, c.y), r, sweep }, id: s.id })
 }
 
 /// Whether a segment comes closer than `room` to the axis `x = 0` only next to ends

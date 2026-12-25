@@ -95,9 +95,10 @@ class Messages(unittest.TestCase):
 
     def test_paths(self):
         disc = P().circle((0, 0), 1)
-        kink = hw.Path().line_to(0, 0, 10).arc_through((1, 0, 12), (5, 0, 14))
+        # An arc has a corner only to pieces in its own plane.
+        kink = hw.Path().line_to(0, 0, 10).arc_through((2, 1, 11), (5, 0, 12))
         for words, path in [
-            ("starts at an angle of 0.252554 radians, which is 14.4703 degrees", kink),
+            ("starts at an angle of 1.17171 radians, which is 67.134 degrees", kink),
             ("piece 1 of the path, the arc from (0, 0, 10) to (0.5, 0, 10.5), bends too tightly",
              hw.Path().line_to(0, 0, 10).tangent_arc_to(0.5, 0, 10.5)),
             ("the radius 4 at point 1 of the path, (0, 0, 3)",
@@ -111,14 +112,15 @@ class Messages(unittest.TestCase):
             c, s = math.cos(angle), math.sin(angle)
             path = hw.Path().line_to(0, 0, 10).tangent_arc_to(0, 4, 14).line_to(0, 14, 14)
             at = hw.Vec3(0, 14, 14)
-            middle = at + (0, 3 * c, 3 * s) + (0, -0.5 * s, 0.5 * c)
+            middle = at + (0.5, 3 * c, 3 * s)
             end = at + (0, 6 * c, 6 * s)
             with self.assertRaises(hw.SweepError) as caught:
                 hw.pipe(disc, path.arc_through(middle, end))
-            # The chord turns by the angle, and the arc leaves it by twice that of half of it.
-            want = angle + 2 * math.atan2(0.5, 3)
+            # The chord turns by the angle. The arc leaves it, square to the plane of the
+            # path, by twice the angle to its middle.
+            want = math.acos(math.cos(2 * math.atan2(0.5, 3)) * c)
             said = float(str(caught.exception).split("angle of ")[1].split(" ")[0])
-            self.assertAlmostEqual(said, want if want < math.pi else 2 * math.pi - want, 4)
+            self.assertAlmostEqual(said, want, 4)
 
     def test_bodies(self):
         plate = hw.block(40, 20, 5)

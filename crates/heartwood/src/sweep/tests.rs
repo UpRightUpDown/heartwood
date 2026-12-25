@@ -896,7 +896,6 @@ fn turns_that_cannot_be_made() {
         draw(&mut d);
         [1.0, TAU].map(|a| turn(&d.build().unwrap(), a).unwrap_err())
     };
-    assert_eq!(touching(&|d| _ = d.circle((2.0, 0.0), 2.0)), [SweepError::TouchesAxis(id(0)); 2]);
     assert_eq!(touching(&|d| _ = d.circle((2.0, 0.0), 2.1)), [SweepError::CrossesAxis(id(0)); 2]);
     let along = |d: &mut Draw| {
         d.move_to((2.0, 0.0))
@@ -909,6 +908,38 @@ fn turns_that_cannot_be_made() {
         d.move_to((0.0, 0.0)).bezier_to(&[(0.0, 1.0), (2.0, 2.0)]).line_to((2.0, 0.0)).close();
     };
     assert_eq!(touching(&spike), [SweepError::TouchesAxis(id(0)); 2]);
+}
+
+/// A whole turn of a circle that touches the axis is a ring without a hole. Less of it
+/// would have two ends that touch in one point.
+#[test]
+fn a_circle_that_touches_the_axis() {
+    let (axis, r) = (Vec3::Y, 2.0);
+    let volume = 2.0 * PI * PI * r * r * r;
+    // Also not quite there, a little beyond, and on the other side of the axis.
+    for x in [r, r + 5e-8, r - 5e-8, -r] {
+        for turn in [TAU, -TAU] {
+            let p = Profile::on(W).circle((x, 1.0), r).build().unwrap();
+            let b = revolve(&p, Vec3::ZERO, axis, turn).unwrap();
+            sound(&b, [1, 0, 0]);
+            near(mass::mass(&b).volume, volume, "ring without a hole");
+            for part in [1.0, PI, TAU - 1e-3] {
+                let e = revolve(&p, Vec3::ZERO, axis, part.copysign(turn)).unwrap_err();
+                assert_eq!(e, SweepError::TouchesAxis(SegmentId { wire: 0, segment: 0 }));
+            }
+        }
+    }
+    // The circle starts where it touches.
+    let mut d = Profile::on(W);
+    d.move_to((0.0, 1.0)).arc_to((r, 1.0), (0.0, 1.0), Turn::Left).close();
+    let b = revolve(&d.build().unwrap(), Vec3::ZERO, axis, TAU).unwrap();
+    sound(&b, [1, 0, 0]);
+    // Turned, far from the origin, and with a hole.
+    let f = Frame::from_z(vec3(300.0, -200.0, 100.0), vec3(1.0, 2.0, 3.0));
+    let p = Profile::on(f).circle((r, 0.0), r).circle((r, 0.5), 1.0).build().unwrap();
+    let b = revolve(&p, f.o, f.y, TAU).unwrap();
+    sound(&b, [2, 0, 0]);
+    near(mass::mass(&b).volume, 2.0 * PI * PI * r * (r * r - 1.0), "with a hole");
 }
 
 const BARREL: &str = "revolve makes no barrels";

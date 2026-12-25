@@ -95,7 +95,7 @@ pub(super) fn revolved(s: &Segment, f: &Frame) -> Result<Wall, SweepError> {
         Shape::Arc { c, r, sweep } => {
             if c.x.abs() <= EXACT {
                 Ok((Surface::Sphere { f: at(c.y), r }, sweep > 0.0))
-            } else if s.a.x > 0.0 && s.b.x > 0.0 {
+            } else if s.is_ring() || s.a.x > 0.0 && s.b.x > 0.0 {
                 // The major radius is negative for the bulging side of a
                 // barrel, whose arc has its centre beyond the axis.
                 Ok((Surface::Torus { f: at(c.y), major: c.x, minor: r }, sweep > 0.0))

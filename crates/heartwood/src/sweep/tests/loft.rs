@@ -407,9 +407,10 @@ fn a_smooth_loft_needs_even_weights() {
                 free.surface().patches().flat_map(|p| p.points.to_vec()).map(|h| h[3]).collect();
             let least = weights.iter().fold(f64::INFINITY, |m, &x| m.min(x));
             let most = weights.iter().fold(0.0, |m: f64, &x| m.max(x));
-            // Seen from the largest one, a weight of the sections is a third or `w`.
-            let given = w.min(1.0 / 3.0);
-            assert!(least > 0.07 * given * most, "{least} to {most} with {w}");
+            // Between the sections the weight stays above a tenth of `w`. The surface goes
+            // on a little past the edges of the wall, where the least weight is lower.
+            // Without the limit, walls down to 0.002 are made.
+            assert!(least > 0.005 * most, "{least} to {most} with {w}");
         }
     }
     assert!(made > 20 && made < 160, "{made}");
