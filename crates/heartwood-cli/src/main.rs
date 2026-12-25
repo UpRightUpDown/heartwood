@@ -483,7 +483,7 @@ fn sound(file: &str, a: &Assembly, tolerance: impl Fn(&Place) -> f64) -> bool {
             continue;
         }
         let (copy, tolerance) = (a.body(p), tolerance(p));
-        if let Some(fault) = report::fault(&copy, tolerance) {
+        if let Some(fault) = effect::fault_in(&copy, tolerance) {
             let name = title(a, p, i, placed.len());
             eprintln!("{file}: {name} has a fault: {fault}");
             well = false;
@@ -709,7 +709,7 @@ fn check(args: &Arguments) -> Outcome {
         for (i, (p, _)) in solids.iter().enumerate() {
             let body = &input.assembly.body(p);
             let tolerance = tolerance.unwrap_or(input.tolerance(p));
-            let mut fault = report::fault(body, tolerance);
+            let mut fault = effect::fault_in(body, tolerance);
             // Broken topology would only confuse the audit, and it takes forever where
             // rounding is worse than its tolerance.
             let audited = !args.has("--quick") && heartwood_io::reach_warning(body).is_none();
@@ -737,7 +737,7 @@ fn convert(args: &Arguments) -> Outcome {
     let output = Output::new(to, args)?;
     let input = Input::read_some(from, args.version()?)?;
     let well = input.well;
-    Ok(output.write(input.assembly, |a, p| a.tolerance(p).max(CHECK))? & well)
+    Ok(output.write(input.assembly, |a, p| a.tolerance(p).clamp(CHECK, MAX_GAP))? & well)
 }
 
 fn versions(args: &Arguments) -> Outcome {

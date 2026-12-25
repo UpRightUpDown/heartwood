@@ -120,10 +120,10 @@ git push --quiet origin "$commit:refs/heads/$branch"
 trap 'git push --quiet origin --delete "$branch" || echo "The branch $branch is still on GitHub." >&2' EXIT
 
 run=
-for _ in $(seq 60); do
+for _ in $(seq 20); do
   run=$(gh run list --repo "$repository" --branch "$branch" --json databaseId --jq '.[0].databaseId // empty' || true)
   if [ -n "$run" ]; then break; fi
-  sleep 3
+  sleep 9
 done
 if [ -z "$run" ]; then
   echo "GitHub did not start the run within three minutes." >&2
@@ -131,7 +131,8 @@ if [ -z "$run" ]; then
 fi
 echo "https://github.com/$repository/actions/runs/$run"
 
-# One failed request is no answer, so it is asked again. Ten in a row are.
+# One failed request is no answer, so it is asked again. Ten in a row are. All agents
+# together may ask 5000 times in an hour, so nobody asks more than twice a minute.
 unanswered=0
 while true; do
   if status=$(gh run view "$run" --repo "$repository" --json status --jq .status 2> "$logs/errors"); then
@@ -145,7 +146,7 @@ while true; do
       exit 1
     fi
   fi
-  sleep 5
+  sleep 30
 done
 
 failed=0

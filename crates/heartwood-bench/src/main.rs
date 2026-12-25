@@ -10,9 +10,11 @@
 //! cargo run --release -p heartwood-bench draw 0 3500 60    drawings of random bodies
 //! cargo run --release -p heartwood-bench draw a.step       drawings of bodies in files
 //! cargo run --release -p heartwood-bench draw times a.step how long they take
+//! cargo run --release -p heartwood-bench real FILE  one STEP file, for `bench/real`
+//! cargo run --release -p heartwood-bench reduced    small inputs for the faults it found
 //! ```
 //!
-//! The table and `fuzz` end with a failing exit code when an answer is wrong. For the
+//! The table, `fuzz` and `reduced` end with a failing exit code when an answer is wrong. For the
 //! comparison with other kernels, `bench/baselines/run_all.py` calls the program
 //! with `rows` and the commands of the crate `kernel-bench`.
 
@@ -23,6 +25,8 @@ mod kernel;
 mod mem;
 #[cfg(feature = "profile")]
 mod prof;
+mod real;
+mod reduced;
 mod table;
 
 use std::process::ExitCode;
@@ -49,6 +53,11 @@ fn main() -> ExitCode {
                 _ => drawings::files(&args[1..], 100, folder.as_deref()),
             }
         }
+        Some("real") => {
+            real::run(&args[1..]);
+            true
+        }
+        Some("reduced") => reduced::run(args.get(1).map(String::as_str)),
         Some("fuzz") => fuzz::run(args.get(1).map(|a| a.parse().expect("number of a pair"))),
         _ => table::run(&args),
     };
