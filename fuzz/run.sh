@@ -40,6 +40,8 @@ one() {
         # The alarm of libFuzzer takes memory, and waits for ever when the slow input was
         # just doing that, too.
         while sleep 2 && kill -0 $id 2>/dev/null; do
+            # Reading the first inputs does not count for the limit on the time.
+            [ "$(date +%s)" -gt $((end + 60)) ] && kill -9 $id 2>/dev/null
             if tail -c 600 "$log" | grep -q ALARM; then
                 sleep 10
                 kill -9 $id 2>/dev/null
