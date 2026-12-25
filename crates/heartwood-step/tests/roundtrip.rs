@@ -9,8 +9,10 @@ use heartwood::mass::volume;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Transform};
 use heartwood::primitives::{block, cylinder};
+use heartwood::sweep::{Helix, Profile, coil};
 use heartwood::topo::check;
 use heartwood_step::{Schema, WriteOptions, read, write};
+use std::f64::consts::TAU;
 
 fn save(bodies: &[&Body]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -139,4 +141,19 @@ fn a_file_without_solids_says_so() {
     assert!(import.bodies.is_empty());
     let [w] = &import.warnings[..] else { panic!("{:?}", import.warnings) };
     assert_eq!(w.to_string(), "the file holds no solids");
+}
+
+/// The two caps of a coil that almost comes round are close together. Where the gap is a
+/// thousandth of the radius or less, the reader takes the sliver between the caps for the
+/// solid. It only warns that a face and a shell were turned over. A ring with a wall that
+/// is a torus comes back right.
+#[test]
+#[ignore = "the STEP reader takes the sliver in the gap of a coil for the solid"]
+fn a_coil_that_almost_comes_round_comes_back() {
+    for (radius, gap) in [(10.0, 1e-2), (100.0, 1.0), (10.0, 1e-3), (100.0, 1e-3), (100.0, 0.1)] {
+        let h = Helix::new(Frame::WORLD, radius, 0.0, 1.0 - gap / (TAU * radius));
+        let p = Profile::on(h.start_frame()).circle((0.0, 0.0), 0.1 * radius).build().unwrap();
+        let ring = coil(&p, &h).unwrap();
+        there_and_back(&format!("radius {radius}, gap {gap}"), &ring);
+    }
 }
