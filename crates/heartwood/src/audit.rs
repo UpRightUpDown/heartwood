@@ -12,9 +12,10 @@
 //! in which the string misses it, or leaves through one known point.
 
 use crate::geom::{Curve, Surface};
+use crate::intersect::curve_surface;
 use crate::mass::{Integrand, face_mass, integrate_edge};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
-use crate::topo::{Body, EdgeGeom, Face, FaceId};
+use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId};
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 
@@ -54,6 +55,8 @@ pub enum AuditFailure {
     /// The loops of a face go around its surface without closing it off, like
     /// a tube with only one rim.
     EndlessFace(FaceId),
+    /// Two edges of a face cross each other away from their ends.
+    CrossedEdges(FaceId, EdgeId, EdgeId),
     /// A face covers the outside of its loops instead of the inside.
     InsideOutFace(FaceId, f64),
     /// The shell that starts with this face has a volume of the wrong sign:
@@ -493,9 +496,46 @@ pub(crate) fn is_bounded<'a>(
     !(around && turn[0].abs() > PI || along && turn[1].abs() > PI)
 }
 
+/// Two edges of a face that cross. A face with the outline of an 8 has a part
+/// that faces the other way. The body can still be sound as a set of points when
+/// its other faces agree with that, so no winding number shows it.
+fn crossing(body: &Body, f: &Face) -> Option<(EdgeId, EdgeId)> {
+    const NEAR: f64 = 1e-6;
+    let ids: Vec<EdgeId> = f.fins().map(|x| x.edge).collect();
+    let is_inner = |e: EdgeId, p: Point| {
+        let e = body.edge(e);
+        e.is_ring() || [e.geom.start(), e.geom.end()].iter().all(|q| q.dist(p) > 10.0 * NEAR)
+    };
+    let cross = |a: EdgeId, b: EdgeId| {
+        let (g, h) = (&body.edge(a).geom, &body.edge(b).geom);
+        if a == b || !g.bbox.grow(NEAR).overlaps(&h.bbox) {
+            return false;
+        }
+        // Every edge lies on two faces, so the first edge meets the second one
+        // where it meets the other face of that.
+        let mut faces = body.edge(b).uses.iter().map(|u| body.face(u.face));
+        let Some(other) = faces.find(|o| !std::ptr::eq(*o, f)) else { return false };
+        let hits = curve_surface(&g.curve, g.t0, g.t1, &other.surface, 0.1 * NEAR);
+        hits.points().iter().any(|z| {
+            // Where the two faces are tangent the place is not sharp, so go back
+            // and forth between the edges.
+            let mut t = z.t;
+            for _ in 0..30 {
+                t = g.nearest(h.curve.eval(h.nearest(g.curve.eval(t)).0)).0;
+            }
+            let (p, d) = g.curve.d1(t);
+            let (s, off) = h.nearest(p);
+            let slant = d.unit().cross(h.curve.d1(s).1.unit()).norm();
+            off <= NEAR && slant > 1e-3 && is_inner(a, p) && is_inner(b, p)
+        })
+    };
+    let pair = |i: usize| ids.iter().map(move |&b| (i, b));
+    (0..ids.len()).flat_map(pair).map(|(i, b)| (ids[i], b)).find(|&(a, b)| cross(a, b))
+}
+
 /// Checks that a body is closed, that it winds 0 or 1 times around every point
-/// tried, that every face ends on all sides, and that no face or shell is inside
-/// out.
+/// tried, that every face ends on all sides, that no edges of a face cross, and
+/// that no face or shell is inside out.
 pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     if body.is_empty() {
         return Ok(());
@@ -509,6 +549,9 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
         let fins = f.fins().map(|x| (&*body.edge(x.edge).geom, x.fwd));
         if !is_bounded(&f.surface, fins, 64) {
             return Err(AuditFailure::EndlessFace(id));
+        }
+        if let Some((a, b)) = crossing(body, f) {
+            return Err(AuditFailure::CrossedEdges(id, a, b));
         }
         let m = face_mass(body, id);
         if m.area <= 0.0 {
@@ -565,7 +608,7 @@ mod tests {
     use super::*;
     use crate::math::{Frame, Transform, sin_cos};
     use crate::primitives::*;
-    use crate::topo::{EdgeId, Fin, VertId};
+    use crate::topo::{Fin, VertId};
     use std::sync::Arc;
 
     fn fin(edge: EdgeId, fwd: bool) -> Fin {
@@ -720,6 +763,16 @@ mod tests {
         b.remove_face(id);
         let new = b.add_face(wrong);
         assert_eq!(audit_body(&b), Err(AuditFailure::InsideOutFace(new, -1.0)));
+    }
+
+    #[test]
+    fn a_face_that_crosses_itself_is_found() {
+        // The third and the fourth side reach down through the first one.
+        let p = [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (8.0, -1.0), (0.0, 5.0)];
+        let b = prism(&Frame::WORLD, &p.map(|(x, y)| vec2(x, y)), 2.0);
+        assert!(matches!(audit_body(&b), Err(AuditFailure::CrossedEdges(..))));
+        let p = p.map(|(x, y)| vec2(x, y.max(1.0 - 0.1 * x)));
+        audit_body(&prism(&Frame::WORLD, &p, 2.0)).unwrap();
     }
 
     #[test]
