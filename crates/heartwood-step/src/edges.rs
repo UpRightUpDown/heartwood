@@ -342,8 +342,8 @@ fn section(
     let mut check = [a, b].map(|s| Follow { s, uv: None });
     let mut widths = [Vec::new(), Vec::new()];
     for i in 0..=last {
-        let step = at[(i + 1).min(last)] - at[i.max(1) - 1];
-        let dir = step.try_unit()?;
+        let around = at[(i + 1).min(last)] - at[i.max(1) - 1];
+        let dir = around.try_unit()?;
         if i > 0 {
             turn += dir.angle(last_dir);
         }
@@ -370,7 +370,7 @@ fn section(
             points.push(points[0]);
             break;
         }
-        let (p, na, nb) = slide(a, b, h, dir, step.norm(), &mut feet);
+        let (p, na, nb) = slide(a, b, h, dir, around.norm(), &mut feet);
         if let Some(f) = feet {
             check[0].uv = Some(f[0]);
             check[1].uv = Some(f[1]);

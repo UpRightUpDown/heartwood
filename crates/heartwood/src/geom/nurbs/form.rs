@@ -13,7 +13,9 @@
 //! that. So between two neighbouring places that come out of here `g` only rises
 //! or only falls, apart from rounding, and is zero at most once.
 
+use super::basis::Place;
 use super::curve::NurbsCurve;
+use super::knots::{END, START};
 use super::{Hom, basis, project};
 use crate::math::Point;
 use crate::math::poly::{Params, bernstein_roots};
@@ -80,12 +82,12 @@ impl NurbsCurve {
                 if a >= t1 {
                     return;
                 }
-                let at = |t: f64| (t - a) / (b - a);
-                let (x0, x1) = (at(t0).max(0.0), at(t1).min(1.0));
-                if !(x0 < x1) {
+                let x0 = if t0 <= a { START } else { Place::between(t0, a, b) };
+                let x1 = if t1 >= b { END } else { Place::between(t1, a, b) };
+                if !(x0.from_start < x1.from_start) {
                     continue;
                 }
-                if (x0, x1) == (0.0, 1.0) {
+                if (x0, x1) == (START, END) {
                     f(a, b, s.points);
                     continue;
                 }
