@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Body, HeartwoodError, Kernel, out, types } from "../src/index.js";
+import { Body, HeartwoodError, Kernel, out, pack, types } from "../src/index.js";
 import { start } from "./module.mjs";
 
 const kernel = await start();
@@ -263,6 +263,13 @@ test("functions without a method are called by name", () => {
   assert.deepEqual(kernel.call("hw_mass", block, out(types.Mass)), block.mass);
   near(kernel.make(Body, "hw_cone", null, 3, 1, 6).volume, 26 * PI);
   assert.equal(kernel.list(types.Vertex, "hw_vertices", block).length, 8);
+});
+
+test("a number in a structure is not taken for the address of a text", () => {
+  const block = kernel.block(1, 1, 1);
+  const write = (name) => kernel.call("hw_step_bytes", [block], 1, pack(types.StepOptions, { name, schema: "AP214", unit: "mm" }), out(types.Counts.fields.faces), null);
+  for (const name of [64, 64n, true]) assert.throws(() => write(name), refused("argument", /a text or a list is needed/));
+  assert.ok(write("Part"));
 });
 
 test("after a trap the kernel says why, and refuses further work", () => {
