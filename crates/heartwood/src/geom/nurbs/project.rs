@@ -73,9 +73,6 @@ struct Piece {
     v: (f64, f64),
 }
 
-/// Rounding error in the squared distance, as a part of its terms.
-pub(super) const RELATIVE: f64 = 64.0 * f64::EPSILON;
-
 /// Bounds on the second derivatives of `F` over a piece, in positions from 0
 /// to 1: the smallest `Fuu` and `Fvv` and the largest `|Fuv|`.
 struct Bend {
@@ -223,16 +220,20 @@ impl<'a> Search<'a> {
     /// improving `best` where that is easy. Returns the direction to split in,
     /// and where the closest point seems to be, when it cannot.
     fn settle(&mut self, piece: Piece, at: usize, slack: f64) -> Option<(bool, (f64, f64))> {
-        let miss = 8.0 * self.noise * slack;
-        // The same in the squared distance. The error of the coefficients grows
-        // with the degree, and to ask for less than that error on both of them would divide
-        // pieces until the parameters have no more digits.
-        let doubt = 2.5 * self.relative();
+        // How much closer a point may be without being looked for. The second part
+        // is the rounding in the coefficients, which grows with the distance and
+        // not with the size of the piece. Without it no piece at an even distance
+        // would ever be settled, however small it is.
+        let (noise, part) = (self.noise, 2.0 * self.rounding_part());
+        let miss = |d: f64| (8.0 * noise + part * d) * slack;
+        // The same in the squared distance.
         let loss = |best: Foot| {
             let d = best.d2.sqrt();
-            if d <= miss { best.d2 } else { miss * (2.0 * d - miss) + doubt * best.d2 }
+            let miss = miss(d);
+            if d <= miss { best.d2 } else { miss * (2.0 * d - miss) }
         };
-        if self.beyond(at, self.best.d2.sqrt() - miss) {
+        let reach = |best: Foot| best.d2.sqrt() - miss(best.d2.sqrt());
+        if self.beyond(at, reach(self.best)) {
             self.short = self.short.max(loss(self.best));
             return None;
         }
@@ -246,8 +247,7 @@ impl<'a> Search<'a> {
             let foot = down(start);
             if foot.d2 < self.best.d2 {
                 self.best = foot;
-                let d = foot.d2.sqrt();
-                if d <= miss || self.beyond(at, d - miss) {
+                if reach(foot) <= 0.0 || self.beyond(at, reach(foot)) {
                     self.short = self.short.max(loss(foot));
                     return None;
                 }
@@ -257,7 +257,7 @@ impl<'a> Search<'a> {
         let mut next = None;
         for attempt in 0..3 {
             let loss = loss(self.best);
-            if self.best.d2.sqrt() <= miss {
+            if reach(self.best) <= 0.0 {
                 self.short = self.short.max(loss);
                 return None;
             }
@@ -392,8 +392,8 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Rounding error in a coefficient of `N` or `W`, as a part of its terms.
-    fn relative(&self) -> f64 {
+    /// Rounding in a coefficient of the squared distance, as a part of its terms.
+    fn rounding_part(&self) -> f64 {
         4.0 * (4 + self.degree.0 + self.degree.1) as f64 * f64::EPSILON
     }
 
@@ -401,7 +401,7 @@ impl<'a> Search<'a> {
     fn shape(&mut self, loss: f64) -> Shape {
         let (m, n) = (2 * self.degree.0 + 1, 2 * self.degree.1 + 1);
         let best = self.best.d2;
-        let rel = self.relative();
+        let rel = self.rounding_part();
         let (mut error, mut least, mut clear) = (0.0f64, f64::INFINITY, true);
         let (mut low, mut low_at) = (f64::INFINITY, 0);
         for (i, &[nn, ww, size]) in self.squares.iter().enumerate() {

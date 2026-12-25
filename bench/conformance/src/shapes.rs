@@ -26,7 +26,8 @@ fn bad_sweep(e: SweepError) -> Refusal {
     }
 }
 
-/// The loops of a drawing in the plane of a frame.
+/// The loops of a drawing in the plane of a frame. The first one is the outline and
+/// all others are holes in it.
 fn profile(on: Frame, d: &Drawing) -> Result<Profile, Refusal> {
     let mut draw = Profile::on(on);
     let at = |p: [f64; 2]| vec2(p[0], p[1]);
@@ -58,7 +59,13 @@ fn profile(on: Frame, d: &Drawing) -> Result<Profile, Refusal> {
         }
         draw.close();
     }
-    draw.build().map_err(bad_profile)
+    let profile = draw.build().map_err(bad_profile)?;
+    // Heartwood tells holes from outlines by what lies in what, so it would make a loop
+    // beside the outline into a second lump. The drawing calls that loop a hole.
+    if profile.wires().filter(|(_, hole)| !hole).count() != 1 {
+        return Err(Refusal::invalid("a hole of the profile does not lie in its outline"));
+    }
+    Ok(profile)
 }
 
 pub fn make(p: &Primitive) -> Result<Body, Refusal> {

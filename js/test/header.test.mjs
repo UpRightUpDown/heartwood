@@ -73,7 +73,8 @@ test("every function of the header has a place in the package", () => {
     "hw_mesh_save", "hw_step_save", "hw_import_load", "hw_import_save", "hw_native_save",
     // New in the C interface, and not in this package yet.
     "hw_tube", "hw_boolean_all", "hw_hole", "hw_round_points", "hw_find_faces",
-    "hw_find_edges", "hw_image",
+    "hw_find_edges", "hw_image", "hw_draw", "hw_picture_lines", "hw_picture_points",
+    "hw_picture_bytes",
   ]);
   const all = [...header.matchAll(/HW_API [^;]*?\b(hw_\w+)\(/g)].map(([, name]) => name);
   assert.ok(all.length > 80);

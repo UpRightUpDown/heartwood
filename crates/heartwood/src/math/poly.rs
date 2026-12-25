@@ -12,11 +12,6 @@ use std::sync::OnceLock;
 /// Largest degree of a polynomial that is given by its values.
 pub const MAX_DEGREE: usize = 16;
 
-/// Largest degree of a polynomial in Bernstein form whose roots are asked for.
-/// The derivative of a ring's equation along a rational curve of degree 15 has
-/// this one.
-pub const LARGE_DEGREE: usize = 74;
-
 pub type Params = SmallVec<[f64; 12]>;
 
 /// One place where `g` is zero within tolerance.
@@ -344,46 +339,39 @@ pub fn coefficients(vals: &[f64]) -> [f64; MAX_DEGREE + 1] {
     c
 }
 
-/// Roots in `(0, 1)` of a polynomial in Bernstein form, of degree
-/// [`LARGE_DEGREE`] at most. A root of higher multiplicity may be reported more
-/// than once, very close together.
+/// Roots in `(0, 1)` of a polynomial in Bernstein form. A root of higher
+/// multiplicity may be reported more than once, very close together.
 pub fn bernstein_roots(c: &[f64], emit: &mut impl FnMut(f64)) {
     match c.len() {
         0 | 1 => return,
         2 => {
-            if c[0] * c[1] < 0.0 {
+            if opposite(c[0], c[1]) {
                 emit(c[0] / (c[0] - c[1]));
             }
             return;
         }
         _ => {}
     }
-    if c.len() <= MAX_DEGREE + 1 {
-        let mut buf = [0.0; MAX_DEGREE + 1];
-        buf[..c.len()].copy_from_slice(c);
-        isolate(&buf, c.len(), 0.0, 1.0, 0, emit);
-    } else {
-        let mut buf = [0.0; LARGE_DEGREE + 1];
-        buf[..c.len()].copy_from_slice(c);
-        isolate(&buf, c.len(), 0.0, 1.0, 0, emit);
-    }
+    isolate(c.into(), 0.0, 1.0, 0, emit);
 }
 
-fn isolate<const M: usize>(
-    c: &[f64; M],
-    m: usize,
-    a: f64,
-    b: f64,
-    depth: u32,
-    emit: &mut impl FnMut(f64),
-) {
+type Coefficients = SmallVec<[f64; MAX_DEGREE + 1]>;
+
+/// Whether one number is above zero and the other one below. The product of two
+/// small numbers can be zero.
+fn opposite(a: f64, b: f64) -> bool {
+    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
+}
+
+fn isolate(c: Coefficients, a: f64, b: f64, depth: u32, emit: &mut impl FnMut(f64)) {
+    let m = c.len();
     // Descartes: the number of sign changes bounds the number of roots, and one
     // sign change means exactly one root.
     let mut changes = 0;
     let mut last = 0.0f64;
-    for &v in &c[..m] {
+    for &v in &c {
         if v != 0.0 {
-            if last * v < 0.0 {
+            if opposite(last, v) {
                 changes += 1;
             }
             last = v;
@@ -393,7 +381,7 @@ fn isolate<const M: usize>(
         return;
     }
     if changes == 1 && c[0] != 0.0 && c[m - 1] != 0.0 {
-        let x = find_root(|x| de_casteljau(&c[..m], x), 0.0, c[0], 1.0, c[m - 1]);
+        let x = find_root(|x| de_casteljau(&c, x), 0.0, c[0], 1.0, c[m - 1]);
         emit(a + x * (b - a));
         return;
     }
@@ -403,8 +391,7 @@ fn isolate<const M: usize>(
     }
     // Split off centre, so that symmetric problems do not put a root on the cut.
     const S: f64 = 0.4871;
-    let mut left = [0.0; M];
-    let mut w = *c;
+    let (mut left, mut w) = (c.clone(), c);
     for k in 0..m {
         left[k] = w[0];
         for i in 0..m - 1 - k {
@@ -417,8 +404,8 @@ fn isolate<const M: usize>(
         // Both halves are open at the cut, so neither of them reports this root.
         emit(mid);
     }
-    isolate(&left, m, a, mid, depth + 1, emit);
-    isolate(&w, m, mid, b, depth + 1, emit);
+    isolate(left, a, mid, depth + 1, emit);
+    isolate(w, mid, b, depth + 1, emit);
 }
 
 #[inline]

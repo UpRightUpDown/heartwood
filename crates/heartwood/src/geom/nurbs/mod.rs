@@ -59,7 +59,7 @@ pub enum NurbsError {
     /// The parameter range has no length.
     EmptyDomain,
     /// An interior knot is repeated more than `degree` times, so the shape can
-    /// jump there.
+    /// jump there. At an end of the domain, more than `degree + 1` times.
     Discontinuous { knot: f64 },
     /// A weight is zero, negative, not finite or absurdly large or small.
     Weight,

@@ -111,7 +111,7 @@ fn an_edge_that_is_too_far_off_is_reported() {
     assert!((slightly.bodies[0].gap() - 2e-3).abs() < 1e-4);
     let badly = worse(",3.03)");
     assert_eq!(kinds(&badly), [ErrorKind::Topology], "{:?}", badly.warnings);
-    assert!(badly.warnings[0].to_string().contains("away from its face"), "{}", badly.warnings[0]);
+    assert!(badly.warnings[0].to_string().contains("away from the surface of its face"), "{}", badly.warnings[0]);
 }
 
 /// The gaps belong to the lengths of the file, whatever their unit is.

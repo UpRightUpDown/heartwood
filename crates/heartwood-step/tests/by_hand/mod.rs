@@ -275,14 +275,21 @@ pub fn straight(a: [f64; 2], b: [f64; 2]) -> impl Fn(&mut Hand, f64) -> usize {
 /// and z up. A corner on the axis gives no edge. The last part of a piece says whether the
 /// normal of its surface, which is the way it turns times the profile, points outwards.
 pub fn turned(pieces: &[Turned]) -> String {
+    turned_with(pieces, &|h, r, z| {
+        let f = h.frame([0.0, 0.0, z], Z, X);
+        h.add(&format!("CIRCLE('',#{f},{r:?})"))
+    })
+}
+
+/// The same with other curves in the place of its circles, which have a radius and a height.
+pub fn turned_with(pieces: &[Turned], ring: &dyn Fn(&mut Hand, f64, f64) -> usize) -> String {
     let mut h = Hand::default();
     let rings: Vec<Option<usize>> = pieces
         .iter()
         .map(|&(p, _, _)| {
             let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
             (r > 0.0).then(|| {
-                let (v, f) = (h.vertex([r, 0.0, p[2]]), h.frame([0.0, 0.0, p[2]], Z, X));
-                let c = h.add(&format!("CIRCLE('',#{f},{r:?})"));
+                let (v, c) = (h.vertex([r, 0.0, p[2]]), ring(&mut h, r, p[2]));
                 h.edge(v, v, c)
             })
         })
@@ -311,10 +318,10 @@ pub fn one(text: &str) -> Body {
     let mut import = read(text.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     assert_eq!(import.bodies.len(), 1);
-    let b = import.bodies.remove(0);
+    let b = import.bodies.remove(0).body().clone();
     check(&b, 1e-6).unwrap();
     audit_body(&b).unwrap();
-    b.body().clone()
+    b
 }
 
 /// The solid of a file, whose volume has to be this to about nine digits.
