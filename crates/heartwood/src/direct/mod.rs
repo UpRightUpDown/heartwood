@@ -43,7 +43,7 @@ pub use change::offset_surface;
 pub use shell::{shell, shell_with};
 
 use crate::geom::Surface;
-use crate::math::{Frame, Point, Transform, Vec3, acos, angle_diff, atan2, sin_cos};
+use crate::math::{Aabb, Frame, Point, Transform, Vec3, acos, angle_diff, atan2, sin_cos};
 use crate::topo::{Body, Face, FaceId};
 use change::{Change, Motion};
 use solve::Flaw;
@@ -55,8 +55,12 @@ use web::Web;
 pub enum DirectError {
     /// The body has no such face, or the list names it twice.
     BadFace(FaceId),
-    /// A number is not finite, or a transform scales or mirrors.
+    /// A number is not finite, a transform scales or mirrors, the axes of a frame
+    /// are not square to each other or not of length one, or a surface has a radius
+    /// that is not positive.
     BadInput,
+    /// This face would reach farther than [`crate::REACH`] from the origin.
+    TooFar(FaceId),
     /// Nothing would be left of the body, or of the hollow inside it.
     Vanishes,
     /// Two faces would run into each other away from their edges.
@@ -87,7 +91,17 @@ impl std::fmt::Display for DirectError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             DirectError::BadFace(a) => write!(f, "face {} is unknown or named twice", a.0),
-            DirectError::BadInput => write!(f, "the input is not finite or not a rigid motion"),
+            DirectError::BadInput => {
+                write!(f, "a number, motion, frame or radius in the input makes no sense")
+            }
+            DirectError::TooFar(a) => {
+                write!(
+                    f,
+                    "face {} would reach farther than {:e} from the origin",
+                    a.0,
+                    crate::REACH
+                )
+            }
             DirectError::Vanishes => write!(f, "nothing would be left"),
             DirectError::Collision(a, b) => {
                 write!(f, "faces {} and {} would run into each other", a.0, b.0)
@@ -125,6 +139,9 @@ pub fn replace_surfaces(body: &Body, list: &[(FaceId, Surface)]) -> Result<Body>
     let mut turned = Vec::new();
     for (id, to) in list {
         let face = body.get_face(*id).ok_or(DirectError::BadFace(*id))?;
+        if !change::is_sound(to) {
+            return Err(DirectError::BadInput);
+        }
         if face.surface == *to {
             changes.push((*id, Change::Still));
             continue;
@@ -196,7 +213,7 @@ pub fn draft(
     angle: f64,
 ) -> Result<Body> {
     let pull = pull.try_unit().filter(|p| p.is_finite()).ok_or(DirectError::BadInput)?;
-    if !angle.is_finite() || angle.abs() >= 1.5 {
+    if !angle.is_finite() || angle.abs() >= 1.5 || !change::is_frame(neutral) {
         return Err(DirectError::BadInput);
     }
     let mut changes = Vec::with_capacity(faces.len());
@@ -347,12 +364,21 @@ fn apply(body: &Body, changes: Vec<(FaceId, Change)>, turned: &[FaceId]) -> Resu
     finish(body, &mut w)
 }
 
+/// Also false for a box with an end that is not a number.
+fn within_reach(b: &Aabb) -> bool {
+    b.min.is_finite() && b.max.is_finite() && b.max_abs() <= crate::REACH
+}
+
 fn finish(body: &Body, w: &mut Web) -> Result<Body> {
+    let lost = w.lost();
     let (out, touched) = w.commit();
     if out.is_empty() {
         return Err(DirectError::Vanishes);
     }
-    verify(Some(body), &out, &touched, |_, _| false)?;
+    if let Some(t) = touched.iter().find(|t| !within_reach(&out.face_bbox(t.id))) {
+        return Err(DirectError::TooFar(t.id));
+    }
+    verify(Some(body), &out, &touched, &lost, |_, _| false)?;
     Ok(out)
 }
 

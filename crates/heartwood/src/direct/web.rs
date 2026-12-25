@@ -8,7 +8,7 @@
 
 use super::change::Change;
 use crate::geom::{Curve, Surface};
-use crate::math::{Point, Vec3};
+use crate::math::{Aabb, Point, Vec3};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -561,6 +561,41 @@ impl<'a> Web<'a> {
                 k = self.next(k);
             }
             out[self.left(h) as usize].push(chain);
+        }
+        out
+    }
+
+    /// Boxes of the shells of the old body of which nothing is left.
+    pub fn lost(&self) -> Vec<Aabb> {
+        let gone = |f: u32| !self.faces[self.root(f) as usize].live;
+        let mut seen = vec![false; self.faces.len()];
+        let mut out = Vec::new();
+        for first in 0..self.faces.len() as u32 {
+            if seen[first as usize] || !gone(first) {
+                continue;
+            }
+            seen[first as usize] = true;
+            let mut open = vec![first];
+            let mut bb = Aabb::EMPTY;
+            let mut whole = true;
+            while let Some(f) = open.pop() {
+                let p = &self.faces[f as usize];
+                bb = bb.union(self.body.face_bbox(p.id));
+                for x in p.old.fins() {
+                    let g = self.body.edge(x.edge).mate(x.fwd).face;
+                    match self.find_face(g).filter(|&g| gone(g)) {
+                        Some(g) if !seen[g as usize] => {
+                            seen[g as usize] = true;
+                            open.push(g);
+                        }
+                        Some(_) => {}
+                        None => whole = false,
+                    }
+                }
+            }
+            if whole {
+                out.push(bb);
+            }
         }
         out
     }

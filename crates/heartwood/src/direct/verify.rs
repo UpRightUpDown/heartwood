@@ -8,8 +8,7 @@
 
 use super::solve::crossing;
 use crate::TOL;
-use crate::boolean::point_in_body;
-use crate::bvh::Bvh;
+use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface};
 use crate::mass::face_mass;
@@ -20,7 +19,7 @@ use crate::topo::{
 };
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, OnceCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::f64::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
@@ -210,8 +209,9 @@ fn loop_box(b: &Body, l: &Loop) -> Aabb {
     }
 }
 
-/// Checks the touched faces of `b`. `old` is the body before the edit. Pairs
-/// for which `known` is true are fine for another reason.
+/// Checks the touched faces of `b`. `old` is the body before the edit, and `lost`
+/// has the boxes of its shells that are gone. Pairs for which `known` is true are
+/// fine for another reason.
 ///
 /// Only the end of the edit is looked at. When all faces move to their inner
 /// side, that says enough about the way as well: a point that a face passes goes
@@ -225,6 +225,7 @@ pub(super) fn verify(
     old: Option<&Body>,
     b: &Body,
     touched: &[Touched],
+    lost: &[Aabb],
     known: impl Fn(FaceId, FaceId) -> bool,
 ) -> Result<(), Fault> {
     let mut order: Vec<&Touched> = touched.iter().collect();
@@ -293,7 +294,7 @@ pub(super) fn verify(
     if let Some(old) = old {
         close.sort_unstable();
         close.dedup();
-        shells_stay(old, b, &order, &close)?;
+        shells_stay(old, b, &order, &close, lost)?;
     }
     Ok(())
 }
@@ -301,10 +302,36 @@ pub(super) fn verify(
 // ---------------------------------------------------------------------------
 // The loops of one face
 
+/// Whether a face on a ring stays clear of the axis. When the pipe is thicker
+/// than the hole in the middle is wide, the ring runs through itself there. The
+/// part of it that faces away from the axis is still fine, as a round has it.
+fn ring_fits(b: &Body, id: FaceId) -> bool {
+    let face = b.face(id);
+    let Surface::Torus { f, major, minor } = &face.surface else { return true };
+    if minor + TOL < *major {
+        return true;
+    }
+    let r = 1e-3 * major;
+    let core = Surface::Cylinder { f: *f, r };
+    let near = |g: &EdgeGeom| {
+        core.dist(g.start()) <= 0.0
+            || !matches!(curve_surface(&g.curve, g.t0, g.t1, &core, TOL), Zeros::At(z) if z.is_empty())
+    };
+    if face.loops.is_empty() || face.fins().any(|x| near(&b.edge(x.edge).geom)) {
+        return false;
+    }
+    // No edge comes near the axis, so one point beside it speaks for all.
+    let z = (minor * minor - (major - r) * (major - r)).max(0.0).sqrt();
+    [z, -z].iter().all(|&z| b.chart(id).locate(f.o + f.x * r + f.z * z, CLEAR) == Loc::Out)
+}
+
 fn loops_fit(b: &Body, t: &Touched) -> bool {
     let f = b.face(t.id);
     if f.loops.is_empty() {
-        return super::web::Web::closes(&f.surface);
+        return super::web::Web::closes(&f.surface) && ring_fits(b, t.id);
+    }
+    if !ring_fits(b, t.id) {
+        return false;
     }
     if crosses_itself(b, f, t) {
         return false;
@@ -907,102 +934,212 @@ fn one_side(b: &Body, f: &Look, s: &Surface) -> bool {
 // ---------------------------------------------------------------------------
 // Shells
 
-/// Makes sure that no shell near the edit changed sides, and that a shell that
-/// moved as a whole did not either.
-fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> Result<(), Fault> {
+/// A shell with touched faces.
+struct Part {
+    faces: Vec<FaceId>,
+    /// Whether these are all of its faces.
+    whole: bool,
+}
+
+/// Makes sure that every shell that came, went or moved is where it should be.
+///
+/// The faces near the edit were compared with each other, so no two shells run
+/// into each other at the end. Then one can only have gone through another as a
+/// whole. That shows in how often the other shells go around a point of it, which
+/// has to be the same as before. A shell that is new has to go around material
+/// when no other one goes around it, and around nothing otherwise.
+///
+/// Only these shells are looked at:
+/// - those with touched faces, when there are several, or when all of the faces
+///   of one are touched. A shell with a face that stayed where it was cannot have
+///   gone through one that did not move either.
+/// - those without touched faces that lie within the edit, because a shell that
+///   does not move can only be passed as a whole.
+/// - those that lay within a shell that is gone.
+fn shells_stay(
+    old: &Body,
+    b: &Body,
+    touched: &[&Touched],
+    close: &[FaceId],
+    lost: &[Aabb],
+) -> Result<(), Fault> {
     let remade = touched.iter().any(|t| t.remade);
     let is_touched = |f: FaceId| touched.binary_search_by_key(&f, |t| t.id).is_ok();
-    let around = |b: &Body, f: FaceId, out: &mut Vec<FaceId>| {
-        for fin in b.face(f).fins() {
-            out.extend(b.edge(fin.edge).uses.iter().map(|u| u.face));
+    let mut shells = parts(b, touched, remade);
+    if let [one] = &mut shells[..]
+        && !one.whole
+    {
+        match shell_within(b, one.faces[0], is_touched, &mut HashSet::new()) {
+            Some(faces) => *one = Part { faces, whole: true },
+            None => shells.clear(),
         }
-    };
-    // A shell can be inside out when the part it was in has shrunk to nothing
-    // and it has not.
-    let is_right = |shell: &[FaceId]| {
-        let volume: f64 = shell.iter().map(|&f| face_mass(b, f).volume).sum();
-        let hollow = shell.len() < b.face_count() && is_within(b, shell) == Some(true);
-        (volume > 0.0) != hollow
-    };
-    if remade && let Some(part) = parts(b, touched).iter().find(|x| !is_right(x)) {
-        return Err(Fault::Shell(part[0]));
     }
-    // Faces known to belong to a shell that is only partly new.
-    let mut rooted: std::collections::HashSet<FaceId> = Default::default();
-    let mut region = Aabb::EMPTY;
-    for t in touched {
-        region = region.union(t.swept(Some(old), b));
+    let moved = shells.len();
+    let region = touched.iter().fold(Aabb::EMPTY, |bb, t| bb.union(t.swept(Some(old), b)));
+    let mut of: HashMap<FaceId, usize> = HashMap::new();
+    for (i, x) in shells.iter().enumerate() {
+        of.extend(x.faces.iter().map(|&f| (f, i)));
     }
-    let region = region.grow(TOL);
-    let mut suspects: Vec<Vec<FaceId>> = Vec::new();
-    let starts = close.iter().copied().filter(|&f| !is_touched(f));
-    'next: for start in starts.chain(touched.iter().map(|t| t.id)) {
-        if rooted.contains(&start) {
-            continue;
-        }
-        let whole = is_touched(start);
-        let mut shell = vec![start];
-        let mut seen: std::collections::HashSet<FaceId> = [start].into();
-        let mut i = 0;
-        let mut next = Vec::new();
-        while i < shell.len() {
-            next.clear();
-            around(b, shell[i], &mut next);
-            for &f in &next {
-                // A shell with touched and untouched faces would have run into
-                // something. So would one that sticks out of the edit.
-                let stays = if whole {
-                    !is_touched(f)
-                } else {
-                    is_touched(f) || !region.overlaps(&b.face_bbox(f))
-                };
-                if stays || rooted.contains(&f) {
-                    rooted.extend(seen);
-                    continue 'next;
-                }
-                if seen.insert(f) {
-                    shell.push(f);
-                }
+    let mut look = |starts: &[FaceId], region: Aabb| {
+        let region = region.grow(TOL);
+        let mut seen = HashSet::new();
+        for &f in starts {
+            if is_touched(f) || seen.contains(&f) || of.contains_key(&f) {
+                continue;
             }
-            i += 1;
+            let inside = |f: FaceId| !is_touched(f) && region.contains_box(&b.face_bbox(f));
+            if let Some(faces) = shell_within(b, f, inside, &mut seen) {
+                of.extend(faces.iter().map(|&f| (f, shells.len())));
+                shells.push(Part { faces, whole: true });
+            }
         }
-        let all = shell.len() == b.face_count();
-        if remade && !is_right(&shell) {
-            return Err(if all { Fault::Nothing } else { Fault::Shell(start) });
-        }
-        if all {
-            return Ok(());
-        }
-        rooted.extend(seen);
-        suspects.push(shell);
+    };
+    look(close, region);
+    for bb in lost {
+        let mut near = Vec::new();
+        b.index.overlapping(b, &bb.grow(TOL), |f| near.push(f));
+        look(&near, *bb);
     }
-    for shell in suspects {
-        let id = shell[0];
-        let (was, is) = (is_within(old, &shell), is_within(b, &shell));
-        if was.is_none() || was != is {
-            return Err(Fault::Shell(id));
+    for (i, x) in shells.iter().enumerate() {
+        // The faces of a shell that nobody went through as a whole are not all
+        // known, but the shells that can have moved past it are.
+        let others = |f: FaceId| match of.get(&f) {
+            Some(&j) => i != j,
+            None => x.whole,
+        };
+        let ok = if i < moved && remade {
+            is_right(b, &x.faces, others)
+        } else {
+            let around = |b: &Body| wraps(b, &x.faces, others);
+            let was = around(old);
+            was.is_some() && was == around(b)
+        };
+        if !ok {
+            let all = of.len() == b.face_count();
+            return Err(if all && shells.len() == 1 || !lost.is_empty() && all {
+                Fault::Nothing
+            } else {
+                Fault::Shell(x.faces[0])
+            });
         }
     }
     Ok(())
 }
 
-/// The shells with touched faces, when there is more than one of them. The edit
-/// may have taken away what was between them.
+/// Makes sure of the same for all shells of a new body that has several.
+pub(super) fn shells_fit(b: &Body) -> Result<(), Fault> {
+    let shells = b.shells();
+    if shells.len() < 2 {
+        return Ok(());
+    }
+    for x in &shells {
+        let own: HashSet<FaceId> = x.iter().copied().collect();
+        if !is_right(b, x, |f| !own.contains(&f)) {
+            return Err(Fault::Shell(x[0]));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a shell goes around material when none of the `others` goes around it,
+/// and around nothing otherwise.
+fn is_right(b: &Body, shell: &[FaceId], others: impl Fn(FaceId) -> bool) -> bool {
+    let volume: f64 = shell.iter().map(|&f| face_mass(b, f).volume).sum();
+    wraps(b, shell, others).is_some_and(|n| (volume > 0.0) == (n == 0))
+}
+
+/// The faces of the shell with `start`, `None` when one of them is not `inside`.
+/// Faces that were gone through are added to `seen`, and a shell with one of them
+/// is not gone through again.
+fn shell_within(
+    b: &Body,
+    start: FaceId,
+    inside: impl Fn(FaceId) -> bool,
+    seen: &mut HashSet<FaceId>,
+) -> Option<Vec<FaceId>> {
+    if !seen.insert(start) || !inside(start) {
+        return None;
+    }
+    let mut shell = vec![start];
+    let mut own: HashSet<FaceId> = [start].into();
+    let mut i = 0;
+    while i < shell.len() {
+        for fin in b.face(shell[i]).fins() {
+            let f = b.edge(fin.edge).mate(fin.fwd).face;
+            if own.insert(f) {
+                if !seen.insert(f) || !inside(f) {
+                    return None;
+                }
+                shell.push(f);
+            }
+        }
+        i += 1;
+    }
+    Some(shell)
+}
+
+/// How often the faces that `counts` picks go around a shell. A ray from a point
+/// of the shell has to cross them clear of all their edges, and `None` means that
+/// none of many did. Shells can touch, so more than one point is tried.
+fn wraps(b: &Body, shell: &[FaceId], counts: impl Fn(FaceId) -> bool) -> Option<i32> {
+    let starts = shell.iter().take(6).map(|&f| some_point(b, f));
+    starts.zip(0..).flat_map(|(p, n)| (8 * n..8 * n + 8).map(move |i| (p, i))).find_map(|(p, i)| {
+        // Directions spread evenly over the sphere, away from the axes.
+        let z = 1.0 - 2.0 * (0.1931 + i as f64 * 0.754_877_666_246_69).fract();
+        let (s, c) = sin_cos(TAU * (0.0717 + i as f64 * 0.569_840_290_998_05).fract());
+        let q = (1.0 - z * z).sqrt();
+        let ray = Ray::new(p, Vec3::new(q * c, q * s, z), TOL);
+        let line = Curve::Line { o: p, d: ray.d };
+        let mut sum = 0;
+        let mut clear = true;
+        b.index.along(b, &ray, |id| {
+            if !clear || !counts(id) {
+                return;
+            }
+            let f = Look::new(b, id, None);
+            let (t0, t1) = ray.span(&f.bbox);
+            if t0 > t1 {
+                return;
+            }
+            // The box of a flat face can be no thicker than the tolerance, and then
+            // the ends would say nothing about the sides that the ray comes from.
+            let (t0, t1) = (t0 - 4.0 * CLEAR, t1 + 4.0 * CLEAR);
+            let Zeros::At(z) = curve_surface(&line, t0, t1, &f.face.surface, TOL) else {
+                clear = false;
+                return;
+            };
+            for z in z.iter().filter(|z| z.t > -CLEAR) {
+                let q = line.eval(z.t);
+                match f.side(b, q) {
+                    Some(false) => {}
+                    Some(true) if z.crosses() && z.t > CLEAR => {
+                        sum += if ray.d.dot(f.face.normal(q)) > 0.0 { 1 } else { -1 };
+                    }
+                    _ => clear = false,
+                }
+            }
+        });
+        clear.then_some(sum)
+    })
+}
+
+/// The shells with touched faces.
 ///
 /// The search goes out from all touched faces at the same time, one edge after
 /// the other, and stops when they are all connected. That is soon, because they
-/// are close to each other.
-fn parts(b: &Body, touched: &[&Touched]) -> Vec<Vec<FaceId>> {
-    struct Part {
+/// are close to each other. When there are several shells, the last one is only
+/// gone through to its end when `all` is set.
+fn parts(b: &Body, touched: &[&Touched], all: bool) -> Vec<Part> {
+    struct Open {
         faces: Vec<FaceId>,
         /// Faces with neighbours to look at, and how far that has come.
         open: VecDeque<(FaceId, usize, usize)>,
     }
-    let mut parts: Vec<Part> = Vec::with_capacity(touched.len());
+    let mut parts: Vec<Open> = Vec::with_capacity(touched.len());
     let mut of: HashMap<FaceId, usize> = HashMap::with_capacity(4 * touched.len());
     for t in touched {
         of.insert(t.id, parts.len());
-        parts.push(Part { faces: vec![t.id], open: [(t.id, 0, 0)].into() });
+        parts.push(Open { faces: vec![t.id], open: [(t.id, 0, 0)].into() });
     }
     // The part that each part became a part of.
     let mut into: Vec<usize> = (0..parts.len()).collect();
@@ -1014,7 +1151,7 @@ fn parts(b: &Body, touched: &[&Touched]) -> Vec<Vec<FaceId>> {
     };
     let mut done: Vec<usize> = Vec::new();
     let mut active: Vec<usize> = (0..parts.len()).collect();
-    while active.len() > 1 || !done.is_empty() && !active.is_empty() {
+    while active.len() > 1 || all && !done.is_empty() && !active.is_empty() {
         for &i in &active {
             if into[i] != i {
                 continue;
@@ -1040,9 +1177,9 @@ fn parts(b: &Body, touched: &[&Touched]) -> Vec<Vec<FaceId>> {
                     let (to, from) =
                         if parts[i].faces.len() < parts[j].faces.len() { (j, i) } else { (i, j) };
                     into[from] = to;
-                    let Part { faces, open } = std::mem::replace(
+                    let Open { faces, open } = std::mem::replace(
                         &mut parts[from],
-                        Part { faces: vec![], open: [].into() },
+                        Open { faces: vec![], open: [].into() },
                     );
                     parts[to].faces.extend(faces);
                     parts[to].open.extend(open);
@@ -1058,31 +1195,11 @@ fn parts(b: &Body, touched: &[&Touched]) -> Vec<Vec<FaceId>> {
             into[i] == i && !whole
         });
     }
-    done.into_iter().map(|i| std::mem::take(&mut parts[i].faces)).collect()
-}
-
-/// Whether the shell with these faces, some of which may be gone, lies within
-/// the material of the others.
-fn is_within(b: &Body, shell: &[FaceId]) -> Option<bool> {
-    let first = shell.iter().copied().find(|&f| b.get_face(f).is_some())?;
-    let p = some_point(b, first);
-    let mut rest = b.clone();
-    let mut all = vec![first];
-    let mut seen: std::collections::HashSet<FaceId> = [first].into();
-    let mut i = 0;
-    while i < all.len() {
-        for fin in b.face(all[i]).fins() {
-            let f = b.edge(fin.edge).mate(fin.fwd).face;
-            if seen.insert(f) {
-                all.push(f);
-            }
-        }
-        i += 1;
-    }
-    for &f in &all {
-        rest.remove_face(f);
-    }
-    if rest.is_empty() { Some(false) } else { point_in_body(&rest, p, TOL) }
+    let mut take =
+        |i: usize, whole: bool| Part { faces: std::mem::take(&mut parts[i].faces), whole };
+    let mut out: Vec<Part> = done.into_iter().map(|i| take(i, true)).collect();
+    out.extend(active.into_iter().map(|i| take(i, false)));
+    out
 }
 
 fn some_point(b: &Body, f: FaceId) -> Point {

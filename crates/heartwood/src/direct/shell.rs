@@ -10,7 +10,7 @@ use super::change::Change;
 use super::verify::{Touched, verify};
 use super::{DirectError, Result, apply};
 use crate::TOL;
-use crate::boolean::{point_in_body, subtract};
+use crate::boolean::subtract;
 use crate::bvh::Index;
 use crate::math::Aabb;
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, VertId, check};
@@ -79,8 +79,8 @@ pub fn shell_with(
     let first = outer.faces.capacity() as u32;
     let rims: HashSet<FaceId> = touched.iter().filter(|t| !t.sound).map(|t| t.id).collect();
     let own = |f: FaceId| f.0 >= first && !rims.contains(&f);
-    verify(None, &shell, &touched, |f, g| own(f) && own(g))?;
-    voids_inside(&outer, &inner, &is_open)?;
+    verify(None, &shell, &touched, &[], |f, g| own(f) && own(g))?;
+    super::verify::shells_fit(&shell)?;
     Ok(shell)
 }
 
@@ -100,20 +100,6 @@ fn opens_plainly(body: &Body, open: &[FaceId], is_open: &HashSet<FaceId>) -> boo
             face.normal(p).cross(body.face(g).normal(p)).dot(along) > 1e-4 * d.norm()
         })
     })
-}
-
-/// A part of the inner skin that has no opening must lie within the outer skin.
-fn voids_inside(outer: &Body, inner: &Body, open: &HashSet<FaceId>) -> Result<()> {
-    for shell in inner.shells() {
-        if shell.iter().any(|f| open.contains(f)) {
-            continue;
-        }
-        let p = super::some_point(inner, shell[0]);
-        if point_in_body(outer, p, TOL) != Some(true) {
-            return Err(DirectError::Torn(shell[0]));
-        }
-    }
-    Ok(())
 }
 
 struct Join<'a> {
@@ -277,7 +263,10 @@ impl Join<'_> {
         // The rim around a hole is a face of its own, and where neighbours are
         // open too, only separate strips may be left.
         let mut groups: Vec<Vec<Loop>> = vec![Vec::new()];
-        if loops.len() > 1 && (old.loops.len() > 1 || !cut.is_empty()) {
+        // One loop from each skin make one rim. With more, an outline of the hollow
+        // can go around a piece of its own, such as the end of a post that fills a
+        // narrow hole.
+        if loops.len() > 2 || loops.len() > 1 && (old.loops.len() > 1 || !cut.is_empty()) {
             let face = Face::with_loops(old.surface.clone(), old.sense, loops.iter().cloned());
             self.out.swap_face(id, face.into());
             let of = self.out.chart(id).groups().0;

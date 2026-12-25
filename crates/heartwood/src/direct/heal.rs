@@ -245,7 +245,12 @@ impl Web<'_> {
                         again = true;
                     }
                     [_, _] if w.kept.contains(&f) => {}
-                    [h, k] if !more && h != k ^ 1 && (has_to || self.thin(w, h / 2, k / 2, lo)) => {
+                    [h, k]
+                        if !more
+                            && h != k ^ 1
+                            // Where nothing moves, no face loses its width.
+                            && (has_to || lo < s && self.thin(w, h / 2, k / 2, lo)) =>
+                    {
                         self.zip(w, h, k, lo, s)?;
                         again = true;
                     }
@@ -751,7 +756,6 @@ impl Web<'_> {
             }
             new
         });
-        found.retain(|x| !knot.crosses(x));
         let signs: SmallVec<[i8; 8]> =
             star.iter().map(|&h| self.edges[(h / 2) as usize].sign).collect();
         let saddle = n == 4 && is_saddle([signs[0], signs[1], signs[2], signs[3]]);
@@ -1016,44 +1020,6 @@ impl Knitting<'_, '_> {
             out.push((sign, Some(z)));
         }
         out
-    }
-
-    /// Whether two sides of a face run through each other on their way out of a
-    /// split corner. Every corner is sound by itself then, but the face between
-    /// them is turned over.
-    fn crosses(&self, split: &Split) -> bool {
-        let n = self.faces.len();
-        (0..n).any(|i| {
-            let has = |t: &[u8; 3], k: usize| t.contains(&(k as u8));
-            if split.cuts.iter().filter(|c| c.pair.0 == i as u8 || c.pair.1 == i as u8).count() != 1
-            {
-                return false;
-            }
-            // The side shared with the face before this one, and with the next.
-            let side = |k: usize, l: usize, r: usize| {
-                let p = split.tris.iter().find(|t| has(&t.0, l) && has(&t.0, r))?.1;
-                let h = self.star[k];
-                let way = match self.web.edges[(h / 2) as usize].sign {
-                    0 => self.web.leaving(h),
-                    CUSP => return None,
-                    sign => self.normal(l, p).cross(self.normal(r, p)) * sign as f64,
-                };
-                Some((p, way.try_unit()?))
-            };
-            let j = (i + 1) % n;
-            let (Some((p, a)), Some((q, b))) = (side(i, i, (i + n - 1) % n), side(j, j, i)) else {
-                return false;
-            };
-            let w = q - p;
-            let m = self.normal(i, p);
-            let across = m.dot(a.cross(b));
-            if across.abs() < 1e-6 || w.norm() <= SHORT {
-                return false;
-            }
-            // How far along the two sides it is to the place where they meet.
-            let far = [m.dot(w.cross(b)) / across, m.dot(w.cross(a)) / across];
-            far.iter().all(|x| (1e-3..30.0).contains(&(x / w.norm())))
-        })
     }
 
     /// Whether the signs of the three edges of a corner go with its normals.

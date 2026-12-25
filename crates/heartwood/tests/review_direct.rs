@@ -1,7 +1,6 @@
-//! What a review of the direct edits found. Each test asks for the right answer
-//! and fails today, so each is ignored with the fault as the reason. Run them
-//! with `cargo test -p heartwood --test review_direct -- --ignored`. The report
-//! is in `docs/research/review-direct.md`.
+//! What a review of the direct edits found. Each test asks for the right answer,
+//! and failed when it was written. The two that are ignored wait for repairs in
+//! other parts of the kernel. The report is in `docs/research/review-direct.md`.
 //!
 //! The volumes come from formulas. Where a refusal would do as well, the test
 //! says so.
@@ -71,10 +70,9 @@ fn right_or_refused(r: Result<Body, DirectError>, want: f64) {
 // Wrong solids without an error.
 
 #[test]
-#[ignore = "a sliver of 13 mm3 becomes a ball of 3157 mm3 when it is offset inwards"]
 fn a_sliver_does_not_become_a_ball() {
-    // `Web::is_small` in events.rs reads the side of the face from the sign of
-    // an area that is smaller than the error of its corners.
+    // Just before the ball face closes, its area is smaller than the error of
+    // its corners, and the sign of that area says nothing.
     let b = intersect(&ball(0.0, 0.0, 0.0, 10.0), &rod(10.5, 0.0, 0.0, 2.0, 20.0)).unwrap();
     for d in [-0.9, -1.5] {
         if let Ok(c) = offset_body(&b, d) {
@@ -90,17 +88,14 @@ fn pocketed() -> Body {
 }
 
 #[test]
-#[ignore = "deleting the lower end of a pocket takes the whole ball away and leaves the pocket inside out"]
 fn the_ball_stays_when_the_end_of_a_pocket_goes() {
-    // After the first way to heal fails, the second closes the end face, and
-    // then `close_faces` in heal.rs takes the ball for a face without width.
-    // The volume is the one that OpenCASCADE gives as well.
+    // The first way to heal fails, and the second closes the end face. The volume
+    // is the one that OpenCASCADE gives as well.
     let b = pocketed();
     right(delete_faces(&b, &[flat(&b)]), 4153.36309);
 }
 
 #[test]
-#[ignore = "the same edit gives the right solid in some directions and an inside out one in others"]
 fn turning_the_part_does_not_change_the_result() {
     let tool = cone(&Frame::WORLD.at(vec3(-4.0, 4.5, -6.4)), 1.83, 1.83 * 1.2885, 1.83);
     let b = subtract(&ball(0.0, 0.0, 0.0, 10.0), &tool).unwrap();
@@ -119,9 +114,8 @@ fn turning_the_part_does_not_change_the_result() {
 }
 
 #[test]
-#[ignore = "deleting the outside of a hollow part returns the hollow as a solid with a negative volume"]
 fn a_hollow_does_not_outlive_its_part() {
-    // Nothing is touched in the result, so `verify` looks at nothing.
+    // Nothing is touched in the result. A shell is gone, that is all.
     let b = subtract(&boxed([0.0; 3], [10.0; 3]), &ball(5.0, 5.0, 5.0, 1.0)).unwrap();
     let outer: Vec<FaceId> = b.faces().filter(|f| f.1.surface.is_plane()).map(|f| f.0).collect();
     if let Ok(c) = delete_faces(&b, &outer) {
@@ -130,7 +124,6 @@ fn a_hollow_does_not_outlive_its_part() {
 }
 
 #[test]
-#[ignore = "a hollow is left alone, inside out, when the ball around it is lost in an event"]
 fn a_hollow_ball_keeps_its_outside() {
     let hollow = subtract(&ball(0.0, 0.0, 0.0, 10.0), &rod(0.0, 0.0, 0.0, 1.0, 2.0)).unwrap();
     let b = subtract(&hollow, &rod(10.5, 0.0, 0.0, 1.0, 20.0)).unwrap();
@@ -144,20 +137,18 @@ fn a_hollow_ball_keeps_its_outside() {
 }
 
 #[test]
-#[ignore = "a cavity ends up above the part when the top and the floor of the cavity move together"]
 fn a_cavity_stays_inside() {
-    // `shells_stay` in verify.rs takes a shell with moved and unmoved faces for
-    // safe, because it "would have run into something". At the end it does not.
+    // Only two faces move, and at the end the cavity touches nothing. It went
+    // through the top on the way.
     let b = subtract(&boxed([0.0; 3], [10.0; 3]), &boxed([4.0; 3], [2.0; 3])).unwrap();
     let (top, floor) = (face_at(&b, 1.0, 1.0, 10.0), face_at(&b, 5.0, 5.0, 4.0));
     right_or_refused(offset_faces(&b, &[(top, -7.0), (floor, 0.5)]), 300.0);
 }
 
 #[test]
-#[ignore = "a ring thicker than its hole passes through itself, and check and audit accept it"]
 fn a_ring_does_not_pass_through_itself() {
-    // `offset_surface` in change.rs lets the minor radius grow past the major
-    // one. The volume then counts the lens in the middle twice.
+    // With a minor radius past the major one the volume would count the lens in
+    // the middle twice.
     let b = torus(&Frame::WORLD, 10.0, 3.0);
     for d in [7.1, 8.0, 20.0] {
         assert!(offset_body(&b, d).is_err(), "offset by {d}");
@@ -166,7 +157,6 @@ fn a_ring_does_not_pass_through_itself() {
 }
 
 #[test]
-#[ignore = "a knob comes loose as a ball that floats above the plate"]
 fn a_knob_does_not_come_loose() {
     // The point is 0.9 away from the outside of the old body, and an offset by
     // 0.5 takes it away. The two surfaces no longer meet, so a refusal is right.
@@ -182,16 +172,14 @@ fn a_knob_does_not_come_loose() {
 // Panics.
 
 #[test]
-#[ignore = "panics with `a live face has a surface` when a round dimple fills up"]
 fn a_dimple_fills_up() {
-    // The rest of the ball stays as a hollow of its own after its rim closed.
-    // Nobody looks whether it shrinks away before the end of the edit.
+    // The rest of the ball is a hollow of its own after its rim closed, and
+    // shrinks away before the end of the edit.
     let b = subtract(&boxed([0.0; 3], [10.0, 10.0, 5.0]), &ball(5.0, 5.0, 5.5, 1.0)).unwrap();
     right_or_refused(offset_body(&b, 1.1), 12.2 * 12.2 * 7.2);
 }
 
 #[test]
-#[ignore = "panics with `a live face has a surface` when a knob shrinks away"]
 fn a_knob_shrinks_away() {
     let b = union(&boxed([0.0; 3], [10.0, 10.0, 5.0]), &ball(5.0, 5.0, 5.5, 1.0)).unwrap();
     right_or_refused(offset_body(&b, -1.1), 7.8 * 7.8 * 2.8);
@@ -207,7 +195,6 @@ fn a_hole_through_a_ring_closes() {
 // Refusals of ordinary inputs.
 
 #[test]
-#[ignore = "refused as `nothing would be left` although the whole ball is left"]
 fn a_pocket_at_the_side_of_a_ball_closes() {
     let whole = ball(0.0, 0.0, 0.0, 10.0);
     let b = subtract(&whole, &rod(10.5, 0.0, 0.0, 1.0, 20.0)).unwrap();
@@ -215,7 +202,6 @@ fn a_pocket_at_the_side_of_a_ball_closes() {
 }
 
 #[test]
-#[ignore = "refused as `come apart` when a groove along the side of a ball leaves it"]
 fn a_groove_at_the_side_of_a_ball_closes() {
     let whole = ball(0.0, 0.0, 0.0, 10.0);
     let b = subtract(&whole, &rod(10.5, 0.0, -20.0, 1.0, 40.0)).unwrap();
@@ -223,7 +209,6 @@ fn a_groove_at_the_side_of_a_ball_closes() {
 }
 
 #[test]
-#[ignore = "refused as `Torn`: an outer wall that fills a narrow hole, with the top open"]
 fn a_thick_outer_shell_fills_a_narrow_hole() {
     // The hole of the inner skin has no partner in the outer one, and the top
     // of the post that fills it is a rim of its own.
@@ -240,12 +225,9 @@ fn a_thick_outer_shell_fills_a_narrow_hole() {
 }
 
 #[test]
-#[ignore = "refused as `Unhealed`, although the faces around the gap close it in one way"]
 fn a_side_with_five_edges_goes() {
-    // `Knitting::crosses` in heal.rs throws the only way to split the corner
-    // away, because two sides would meet within 30 times the length of the new
-    // edge. Without it the result is right, and so are all other deletions of
-    // one face of a convex body, of which it refuses more than a quarter.
+    // In the only way to split the corner, two sides would meet within 30 times
+    // the length of the new edge. That is no reason to refuse it.
     let mut b = boxed([0.0; 3], [10.0; 3]);
     for (p, n) in [((1.0, 1.0, 1.0), (-1.0, -1.0, -1.0)), ((0.0, 1.0, 2.0), (0.0, -1.0, -2.0))] {
         let f = Frame::from_z(vec3(p.0, p.1, p.2), vec3(n.0, n.1, n.2).unit());
@@ -257,10 +239,8 @@ fn a_side_with_five_edges_goes() {
 }
 
 #[test]
-#[ignore = "refused far from the origin, because the way of a turn leads around the origin"]
 fn a_face_turns_the_same_way_everywhere() {
-    // `Motion::at` in change.rs. The repair of the turning line of drafts has to
-    // reach `move_faces` as well.
+    // A turn about the origin would lead a part far from it a long way around.
     let f = Frame::from_z(vec3(9.0, 5.0, 10.0), vec3(1.0, 0.0, 1.0).unit());
     let f = f.at(f.to_world(vec3(-20.0, -20.0, 0.0)));
     let b = subtract(&boxed([0.0; 3], [10.0; 3]), &block(&f, vec3(40.0, 40.0, 40.0))).unwrap();
@@ -276,7 +256,6 @@ fn a_face_turns_the_same_way_everywhere() {
 // Inputs that should be turned down.
 
 #[test]
-#[ignore = "faces go out to 1e300 mm, although bodies have to lie within 10 km"]
 fn bodies_stay_within_ten_kilometres() {
     let b = boxed([0.0; 3], [10.0; 3]);
     assert!(offset_body(&b, 1e8).is_err());
@@ -284,7 +263,6 @@ fn bodies_stay_within_ten_kilometres() {
 }
 
 #[test]
-#[ignore = "a frame whose z axis is not a unit vector gives an unsound body"]
 fn a_plane_needs_a_unit_normal() {
     let b = boxed([0.0; 3], [10.0; 3]);
     let top = face_at(&b, 1.0, 1.0, 10.0);
@@ -307,7 +285,7 @@ fn waves_larger_than_the_error_are_found() {
     assert_eq!(zeros(g, 0.0, 1.0, &turning, tol).points().len(), 47);
 }
 
-// Laws that hold today and had no test. They are not ignored.
+// Laws that held already and had no test.
 
 /// Volume of a prism over a regular polygon with `n` sides around a circle of
 /// radius `r`, whose sides lean inwards by `angle` over the height `h`.
@@ -496,7 +474,6 @@ fn convex_bodies_are_what_their_faces_have_in_common() {
 /// makes a body smaller, nothing has a negative volume, and moving the input
 /// moves the output.
 #[test]
-#[ignore = "about one part in forty panics or comes back wrong"]
 fn round_bodies_keep_to_the_laws() {
     let mut wrong = Vec::new();
     for seed in seeds(400) {

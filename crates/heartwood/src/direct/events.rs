@@ -14,8 +14,8 @@ use super::web::{NONE, Patch, Web};
 use super::{DirectError, Result};
 use crate::geom::{Curve, Surface};
 use crate::intersect::curve_surface;
-use crate::math::Point;
 use crate::math::poly::Zeros;
+use crate::math::{Aabb, Point};
 use crate::topo::EdgeGeom;
 use smallvec::SmallVec;
 use std::sync::Arc;
@@ -29,6 +29,17 @@ const AHEAD: f64 = 0.01;
 /// Whether a place between two others is known as well as it has to be.
 fn is_narrow(t: &(f64, f64)) -> bool {
     t.1 - t.0 < 1e-12
+}
+
+/// The outline of a face, all loops together.
+struct Outline {
+    /// Twice the area that it goes around, as far as that points outwards.
+    side: f64,
+    /// The same without regard to where it points.
+    around: f64,
+    len: f64,
+    /// The diagonal of its box. One loop is at least twice as long.
+    size: f64,
 }
 
 impl Web<'_> {
@@ -47,6 +58,10 @@ impl Web<'_> {
             let mut folded = self.folded();
             folded.retain(|x| bad.iter().all(|b| b.0 != x.1 / 2 && b.0 != x.2 / 2));
             if bad.is_empty() && folded.is_empty() {
+                let empty = |f: &u32| self.faces[*f as usize].live && self.surf(*f, 1.0).is_none();
+                if let Some(f) = (0..self.faces.len() as u32).find(empty) {
+                    return Err(DirectError::Torn(self.faces[f as usize].id));
+                }
                 return self.stays_on_side();
             }
             // Edges that vanish together stop being sound at slightly different
@@ -331,6 +346,8 @@ impl Web<'_> {
         let is_zero = |h: u32| zero.contains(&(h / 2));
         // Bands and strips that have no width left.
         let mut risers: Vec<u32> = Vec::new();
+        // Balls and rings that lost their outline, and the faces beyond it.
+        let mut closed: Vec<(u32, SmallVec<[u32; 4]>)> = Vec::new();
         for (f, hs) in &sides {
             let long: SmallVec<[u32; 4]> = hs.iter().copied().filter(|&h| !is_zero(h)).collect();
             if self.has_more(*f) {
@@ -338,7 +355,11 @@ impl Web<'_> {
             }
             let ends_at_point = long.is_empty() && !hs.is_empty();
             if ends_at_point && Self::closes(&self.faces[*f as usize].old.surface) {
-                self.faces[*f as usize].whole = !self.is_small(*f, hs, lo);
+                let torn = DirectError::Torn(self.faces[*f as usize].id);
+                if !self.is_small(*f, hs, lo).ok_or(torn)? {
+                    self.faces[*f as usize].whole = true;
+                    closed.push((*f, hs.iter().map(|&h| self.left(h ^ 1)).collect()));
+                }
             }
             if let [h, k] = long[..]
                 && h != k ^ 1
@@ -384,6 +405,19 @@ impl Web<'_> {
             }
         }
         self.tidy(&mut w, lo, s, &[])?;
+        // A pocket in a ball can close, and then the whole ball is left. But when
+        // the ball sat on faces that are still there, it now floats beside them, or
+        // is a bubble within them. The surfaces do not meet any more, so there is
+        // no answer in which they are extended until they do.
+        for (f, beyond) in closed {
+            if beyond.iter().any(|&g| self.faces[self.root(g) as usize].live) {
+                return Err(DirectError::Torn(self.faces[f as usize].id));
+            }
+            // Nothing else would notice that it shrinks away later on.
+            if self.surf(f, 1.0).is_none() {
+                self.faces[f as usize].live = false;
+            }
+        }
         if w.stale.is_empty() && self.count() == before {
             // Nothing came loose, so nothing will be better the next time.
             return Err(match bad.first() {
@@ -400,8 +434,26 @@ impl Web<'_> {
     /// along that line, and longer the flatter the surface is. The corners on
     /// both sides of that place are lost once the surface meets the line at a
     /// smaller sine than [`SLANT`], which is half their distance times the bend.
+    ///
+    /// A ring around the
+    /// place where two surfaces touch is as long as this when they still overlap by
+    /// about the tolerance, and is lost to the search for it soon after.
     fn blur(&self, e: u32, g: &EdgeGeom, s: f64) -> f64 {
         let mut most: f64 = 0.0;
+        if self.edges[e as usize].v[0] == NONE
+            && let [Some(a), Some(b)] = [2 * e, 2 * e + 1].map(|h| self.surf(self.left(h), s))
+        {
+            let p = g.mid();
+            let (n, m) = (a.normal(p), b.normal(p));
+            let way = if n.dot(m) > 0.0 { 1.0 } else { -1.0 };
+            let x = n.any_perp();
+            let bend = [x, n.cross(x)]
+                .map(|d| (a.normal_curvature(p, d) - way * b.normal_curvature(p, d)).abs());
+            let bend = bend[0].min(bend[1]);
+            if n.cross(m).norm() < 0.02 && bend > 0.0 {
+                return std::f64::consts::TAU * (2.0 * crate::TOL / bend).sqrt();
+            }
+        }
         for (h, t) in [(2 * e + 1, g.t0), (2 * e, g.t1)] {
             let v = self.start(h);
             if v == NONE {
@@ -437,24 +489,60 @@ impl Web<'_> {
         ]
     }
 
-    /// Whether a face whose boundary shrinks to a point is the inside of it,
-    /// and not all the rest of a closed surface.
-    fn is_small(&self, f: u32, hs: &[u32], lo: f64) -> bool {
-        let Some(surf) = self.surf(f, lo) else { return true };
+    /// Whether a face whose boundary shrinks to a point is the inside of it, and
+    /// not all the rest of a closed surface. `None` when nobody can tell.
+    ///
+    /// Just before the end the outline is no larger than the error of its corners,
+    /// and the side it goes around is a matter of rounding. It does not turn over on
+    /// the way there, so the last place where it was large enough to be sure of has
+    /// the same answer.
+    ///
+    /// Several outlines that shrink to points of their own cannot have the face
+    /// inside of all of them.
+    fn is_small(&self, f: u32, hs: &[u32], lo: f64) -> Option<bool> {
+        let born = hs.iter().map(|h| self.since(h / 2)).fold(0.0, f64::max);
+        let long: f64 = hs.iter().map(|h| self.edges[(h / 2) as usize].base.length_hint()).sum();
+        let mut back = 1e-9 * (lo - born);
+        loop {
+            let s = (lo - back).max(born);
+            if let Some(Outline { side, around, len, size }) = self.outline(f, hs, s)
+                && (len > 1e-2 * long || s == born)
+            {
+                if size > len {
+                    return Some(false);
+                }
+                if around > 100.0 * FIT * len && side.abs() > 0.3 * around {
+                    return Some(side > 0.0);
+                }
+            }
+            if s == born {
+                return None;
+            }
+            back *= 4.0;
+        }
+    }
+
+    fn outline(&self, f: u32, hs: &[u32], s: f64) -> Option<Outline> {
+        let surf = self.surf(f, s)?;
         let mut around = crate::math::Vec3::ZERO;
-        let mut at = None;
+        let mut len = 0.0;
+        let mut region = Aabb::EMPTY;
+        let mut first = None;
         for &h in hs {
-            let Some(g) = &self.edges[(h / 2) as usize].seen else { continue };
-            let o = *at.get_or_insert(g.start());
+            let g = self.geom_at(h / 2, s)?;
+            let o = *first.get_or_insert(g.start());
             let mut p = g.start();
             for i in 1..=8 {
                 let q = g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 8.0);
                 let c = (p - o).cross(q - o);
                 around += if h & 1 == 1 { c } else { -c };
+                len += p.dist(q);
+                region.add(q);
                 p = q;
             }
         }
-        at.is_none_or(|p| around.dot(self.normal(f, &surf, p)) > 0.0)
+        let side = around.dot(self.normal(f, &surf, first?));
+        Some(Outline { side, around: around.norm(), len, size: region.diagonal() })
     }
 
     /// The side of a step that has gone from up to down has its outside on the

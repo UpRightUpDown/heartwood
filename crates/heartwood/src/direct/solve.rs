@@ -9,7 +9,7 @@
 use super::web::{Knot, Length, NONE, UNSEEN, Web, reversed};
 use crate::TOL;
 use crate::geom::{Curve, Surface};
-use crate::intersect::{SurfacePair, intersect_surfaces};
+use crate::intersect::{SectionPiece, SurfacePair, intersect_surfaces};
 use crate::math::{Aabb, Frame, Point, Vec3, unwrap_near};
 use crate::topo::EdgeGeom;
 use smallvec::SmallVec;
@@ -39,6 +39,9 @@ const STEP: f64 = 0.4;
 /// is the usual test for following a solution. From a half on the method can end
 /// up anywhere.
 const NEARBY: f64 = 0.25;
+
+/// How often a region is made five times as large to get all of a closed curve.
+const WIDER: usize = 6;
 
 /// A corner that is not reached in this many steps is taken for gone.
 const WALK: usize = 200;
@@ -680,11 +683,23 @@ impl Web<'_> {
             far += ends[0].dist(base.start()) + ends[1].dist(base.end());
         }
         let size = region.diagonal();
-        let region = region.grow(2.0 * far + if ring { size } else { 0.1 * size } + 1e-3);
-        let Some(SurfacePair::Meets { curves, .. }) = crossing(a, b, &region) else {
-            return Err(Flaw::Apart);
-        };
+        let mut region = region.grow(2.0 * far + if ring { size } else { 0.1 * size } + 1e-3);
         let off = |c: &Curve, p: Point, lo: f64| c.eval(c.project(p, lo)).dist(p);
+        let mut curves = SmallVec::new();
+        for _ in 0..WIDER {
+            let Some(SurfacePair::Meets { curves: found, .. }) = crossing(a, b, &region) else {
+                return Err(Flaw::Apart);
+            };
+            curves = found;
+            // A ring that an event made of a short piece can be much larger than
+            // that, and the region cuts it.
+            let cut =
+                |c: &SectionPiece| !c.closed && mid.is_some_and(|m| off(&c.curve, m, c.t0) < TOL);
+            if !ring || !link.fresh || !curves.iter().any(cut) {
+                break;
+            }
+            region = region.grow(2.0 * region.diagonal());
+        }
         // The best piece so far, with its distance from the middle.
         let mut best: Option<(f64, EdgeGeom)> = None;
         let mut short = false;

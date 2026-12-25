@@ -153,6 +153,31 @@ pub(super) fn round_wall(f: &Frame, r: f64, half_angle: f64) -> Surface {
     }
 }
 
+/// Whether the axes of a frame are square to each other, of length one and right
+/// handed. Everything else takes this for granted.
+pub(super) fn is_frame(f: &Frame) -> bool {
+    let near = |a: Vec3, b: Vec3| (a - b).norm() < 1e-9;
+    f.o.is_finite()
+        && [f.x, f.y, f.z].iter().all(|a| (a.norm() - 1.0).abs() < 1e-9)
+        && near(f.x.cross(f.y), f.z)
+}
+
+/// Whether a surface from outside of the kernel is one that it can work with.
+pub(super) fn is_sound(s: &Surface) -> bool {
+    let size = |r: f64| r > 0.0 && r.is_finite();
+    is_frame(s.frame())
+        && match s {
+            Surface::Plane(_) => true,
+            Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => size(*r),
+            Surface::Torus { major, minor, .. } => size(*major) && size(*minor),
+            // Its poles were checked when it was made.
+            Surface::Nurbs(_) => true,
+            Surface::Cone { r, sin, cos, .. } => {
+                r.is_finite() && *cos > 0.0 && (sin * sin + cos * cos - 1.0).abs() < 1e-9
+            }
+        }
+}
+
 /// The surface at distance `d` on the outer side of a face. Every analytic
 /// surface keeps its kind. `None` when nothing is left of it, and for free-form
 /// surfaces, which have no exact offset.
