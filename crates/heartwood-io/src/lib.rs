@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod effect;
+pub mod picture;
 mod read;
 mod save;
 
