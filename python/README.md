@@ -138,7 +138,9 @@ It prints `3 regions, 71.924 mm3`.
 
 `regions.gaps` lists ends that nearly reach another curve, and
 `sketch.regions(close=0.01)` closes such gaps. `regions.pieces` tells which curves
-each piece came from and which regions are beside it. `+`, `-` and `&` combine
+each piece came from and which regions are beside it, and `regions.segments` has the
+shape of each piece. `profile.segments` has those of a profile, also after an offset,
+with the number of the curve that each came from. `+`, `-` and `&` combine
 profiles in one plane. They and `offset` give `None` when nothing is left.
 
 ## Faces, edges and vertices

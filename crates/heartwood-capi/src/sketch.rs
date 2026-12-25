@@ -4,12 +4,12 @@ use crate::args::*;
 use crate::fail::{Answer, Fail, bad, call};
 use crate::object::{HwProfile, HwRegions};
 use crate::types::*;
-use heartwood::math::Vec2;
 use heartwood::math::vec::vec2;
+use heartwood::math::{Vec2, atan2};
 use heartwood::sketch::{
-    Combine, Corners, OffsetOptions, Options, Place, Sketch, combine, offset_with,
+    CORNER, Combine, Corners, OffsetOptions, Options, Place, Sketch, combine, offset_with,
 };
-use heartwood::sweep::{Profile, Turn};
+use heartwood::sweep::{Profile, Segment, Shape, Turn};
 
 /// What `hw_profile_offset` uses when the caller gives no tolerance.
 const TOLERANCE: f64 = 0.1 * heartwood::TOL;
@@ -180,12 +180,130 @@ pub extern "C" fn hw_regions_gaps(
             at_start: g.at_start as i32,
             other: g.other,
             closed: g.closed as i32,
+            other_end: g.other_end.map_or(-1, |start| !start as i32),
+            unused: 0,
             from: flat(g.from),
             to: flat(g.to),
             size: g.size,
         });
         // SAFETY: the header asks for `capacity` entries.
         unsafe { out.fill(capacity, count, rows) }
+    })
+}
+
+/// A segment with its shape, as numbers that would draw it.
+fn told(s: &Segment, wire: u32, hole: bool) -> HwSegment {
+    let flat = |p: Vec2| HwVec2 { x: p.x, y: p.y };
+    let (a, b) = (s.a, s.b);
+    let way = |sweep: f64| if sweep < 0.0 { HW_CLOCKWISE } else { HW_COUNTERCLOCKWISE };
+    let (kind, turn, v) = match s.shape {
+        Shape::Line => (HW_SKETCH_LINE, 0, [a.x, a.y, b.x, b.y, 0.0, 0.0, 0.0]),
+        Shape::Arc { c, r, sweep } if a == b => {
+            (HW_SKETCH_CIRCLE, way(sweep), [c.x, c.y, r, 0.0, 0.0, 0.0, 0.0])
+        }
+        Shape::Arc { c, sweep, .. } => {
+            (HW_SKETCH_ARC_AROUND, way(sweep), [c.x, c.y, a.x, a.y, b.x, b.y, 0.0])
+        }
+        Shape::Ellipse { c, u, a, b, from, sweep } => {
+            let tilt = atan2(u.y, u.x);
+            (HW_SKETCH_ELLIPSE_ARC, way(sweep), [c.x, c.y, a, b, tilt, from, from + sweep])
+        }
+        Shape::Spline(_) => (HW_SKETCH_NURBS, 0, [0.0; 7]),
+    };
+    HwSegment {
+        kind,
+        turn,
+        wire,
+        hole: hole as i32,
+        curve: s.id.wire,
+        segment: s.id.segment & !CORNER,
+        corner: (s.id.segment & CORNER != 0) as i32,
+        unused: 0,
+        start: flat(a),
+        end: flat(b),
+        v,
+    }
+}
+
+/// The numbers of a free-form segment.
+fn nurbs(s: &Segment) -> Answer<Vec<f64>> {
+    let Shape::Spline(c) = &s.shape else {
+        return Err(Fail::new(HW_ERROR_NOT_FOUND, "the segment is no free-form curve"));
+    };
+    let points = c.control_points();
+    let mut out = vec![c.degree() as f64, points.len() as f64];
+    out.extend(c.knots());
+    out.extend(points.iter().flat_map(|h| [h[0] / h[3], h[1] / h[3], h[3]]));
+    Ok(out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_regions_segments(
+    regions: Handle<HwRegions>,
+    out: OutList<HwSegment>,
+    capacity: usize,
+    count: Out<usize>,
+) -> HwStatus {
+    call(|| {
+        let r = regions.get("the regions")?;
+        let rows = r.pieces().map(|p| told(p.segment, HW_NONE, false));
+        // SAFETY: the header asks for `capacity` entries.
+        unsafe { out.fill(capacity, count, rows) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_regions_nurbs(
+    regions: Handle<HwRegions>,
+    piece: u32,
+    out: OutList<f64>,
+    capacity: usize,
+    count: Out<usize>,
+) -> HwStatus {
+    call(|| {
+        let r = regions.get("the regions")?;
+        let Some(p) = r.pieces().nth(piece as usize) else {
+            return Err(Fail::new(HW_ERROR_NOT_FOUND, format_args!("there is no piece {piece}")));
+        };
+        // SAFETY: the header asks for `capacity` entries.
+        unsafe { out.fill(capacity, count, nurbs(p.segment)?) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_profile_segments(
+    profile: Handle<HwProfile>,
+    out: OutList<HwSegment>,
+    capacity: usize,
+    count: Out<usize>,
+) -> HwStatus {
+    call(|| {
+        let p = profile.get("the profile")?;
+        let rows = p
+            .wires()
+            .enumerate()
+            .flat_map(|(i, (segs, hole))| segs.iter().map(move |s| told(s, i as u32, hole)));
+        // SAFETY: the header asks for `capacity` entries.
+        unsafe { out.fill(capacity, count, rows) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_profile_nurbs(
+    profile: Handle<HwProfile>,
+    segment: u32,
+    out: OutList<f64>,
+    capacity: usize,
+    count: Out<usize>,
+) -> HwStatus {
+    call(|| {
+        let p = profile.get("the profile")?;
+        let Some(s) = p.wires().flat_map(|w| w.0).nth(segment as usize) else {
+            let text = format_args!("there is no segment {segment}");
+            return Err(Fail::new(HW_ERROR_NOT_FOUND, text));
+        };
+        // SAFETY: the header asks for `capacity` entries.
+        unsafe { out.fill(capacity, count, nurbs(s)?) }
     })
 }
 

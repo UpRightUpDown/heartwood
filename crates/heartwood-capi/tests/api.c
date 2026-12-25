@@ -337,6 +337,8 @@ static void sketches(void) {
     HwRegions *r;
     HwPiece pieces[32];
     HwGap gaps[4];
+    HwSegment sides[32];
+    double numbers[64];
     HwProfile *p, *q, *s;
     HwBody *b;
     uint32_t left, right, piece, both[2];
@@ -382,6 +384,21 @@ static void sketches(void) {
     OK(hw_profile_offset(p, 1, 10, 0, &s));
     OK(hw_profile_area(s, &y));
     NEAR(y, 84, 1e-10);
+    /* Four sides without their corners, and an arc around each corner when round. */
+    OK(hw_profile_segments(s, sides, 32, &n));
+    CHECK(n == 4 && sides[0].kind == HW_SKETCH_LINE && !sides[0].corner);
+    OK(hw_free(s));
+    OK(hw_profile_offset(p, 1, 0, 0, &s));
+    OK(hw_profile_segments(s, sides, 32, &n));
+    CHECK(n == 8);
+    for (x = 0; n > 0; n--) {
+        x += sides[n - 1].corner;
+        CHECK(sides[n - 1].corner == (sides[n - 1].kind == HW_SKETCH_ARC_AROUND));
+        CHECK(sides[n - 1].curve < 4 && !sides[n - 1].hole);
+    }
+    CHECK(x == 4);
+    SAYS(hw_profile_nurbs(s, 0, NULL, 0, &n), HW_ERROR_NOT_FOUND, "no free-form curve");
+    OK(hw_profile_area(q, &x));
     OK(hw_free(s));
     OK(hw_profile_boolean(p, q, HW_INTERSECT, &s));
     OK(hw_profile_area(s, &y));
@@ -405,7 +422,7 @@ static void sketches(void) {
     OK(hw_regions_count(r, &n));
     CHECK(n == 0);
     OK(hw_regions_gaps(r, gaps, 4, &n));
-    CHECK(n == 1 && !gaps[0].closed);
+    CHECK(n == 1 && !gaps[0].closed && gaps[0].other_end == 1);
     NEAR(gaps[0].size, 0.001, 1e-9);
     OK(hw_free(r));
     OK(hw_sketch_regions(NULL, c, 4, 0.01, 0.01, &r));
@@ -413,6 +430,11 @@ static void sketches(void) {
     CHECK(n == 1);
     OK(hw_regions_gaps(r, gaps, 4, &n));
     CHECK(n == 1 && gaps[0].closed);
+    OK(hw_regions_segments(r, sides, 32, &n));
+    CHECK(n == 4 && sides[0].kind == HW_SKETCH_NURBS && sides[0].curve == 0);
+    OK(hw_regions_nurbs(r, 0, numbers, 64, &n));
+    CHECK(n == 2 + (size_t)(numbers[0] + numbers[1] + 1 + 3 * numbers[1]));
+    NEAR(numbers[n - 3], 10, 1e-9);
     OK(hw_free(r));
     c[1].v[2] = 0;
     c[1].v[3] = 1;

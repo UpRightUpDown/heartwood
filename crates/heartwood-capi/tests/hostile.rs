@@ -351,10 +351,12 @@ fn functions() -> Vec<Entry> {
             hw_closest hw_first_hits hw_faces hw_edges hw_vertices hw_shells hw_face_point
             hw_face_normal hw_mesh_face hw_mesh_range hw_mesh_bytes hw_mesh_save
             hw_import_body hw_import_bytes hw_import_save hw_find_face hw_find_edge
-            hw_regions_profile hw_regions_pieces hw_regions_gaps hw_profile_boolean;
+            hw_regions_profile hw_regions_pieces hw_regions_gaps hw_profile_boolean
+            hw_regions_segments hw_profile_segments;
         (_ _ _ _ _):
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
-            hw_tag_faces hw_step_bytes hw_step_save hw_regions_at hw_profile_offset;
+            hw_tag_faces hw_step_bytes hw_step_save hw_regions_at hw_profile_offset
+            hw_regions_nurbs hw_profile_nurbs;
         (_ _ _ _ _ _):
             hw_audit_boolean hw_edge_line hw_sketch_regions;
         (_ _ _ _ _ _ _):
@@ -391,6 +393,14 @@ fn stock(h: &mut Hostility) {
         // SAFETY: one step.
         add::<HwProfile>(h, |o| hw_profile(world, unsafe { List::new(&s) }, 1, o));
     }
+    // A profile with a free-form side.
+    let drawn = HwDraw { kind: HW_DRAW_ELLIPSE, turn: 0, v: [0.0, 0.0, 3.0, 2.0, 0.0, 0.0, 0.0] };
+    let mut ellipse = Handle::<HwProfile>::NULL;
+    // SAFETY: one step, and the place outlives the call.
+    let status = unsafe { hw_profile(world, List::new(&drawn), 1, OutHandle::new(&mut ellipse)) };
+    assert_eq!(status, HW_OK, "{}", last_error());
+    add::<HwProfile>(h, |o| hw_profile_offset(ellipse, 0.5, 0.0, 0.0, o));
+    assert_eq!(hw_free(Handle::from_number(ellipse.number())), HW_OK);
     let ring = |x: f64| HwCurve2 {
         kind: HW_SKETCH_CIRCLE,
         turn: 0,
@@ -398,10 +408,18 @@ fn stock(h: &mut Hostility) {
         points: no_points_2,
         count: 0,
     };
-    let rings = [ring(0.0), ring(1.0), ring(3.0)];
-    // SAFETY: three curves.
+    let corners = [(9.0, 0.0), (11.0, 3.0), (13.0, 0.0)].map(|(x, y)| HwVec2 { x, y });
+    let wave = HwCurve2 {
+        kind: HW_SKETCH_CLOSED_SPLINE,
+        // SAFETY: three points.
+        points: unsafe { List::new(corners.as_ptr()) },
+        count: 3,
+        ..ring(0.0)
+    };
+    let rings = [ring(0.0), ring(1.0), ring(3.0), wave];
+    // SAFETY: four curves.
     let list = unsafe { List::new(rings.as_ptr()) };
-    add::<HwRegions>(h, |o| hw_sketch_regions(world, list, 3, 0.01, 0.0, o));
+    add::<HwRegions>(h, |o| hw_sketch_regions(world, list, 4, 0.01, 0.0, o));
     add::<HwPath>(h, |o| hw_path_rounded(no_points, 0, 0.0, o));
     let points = [[0.0, 0.0, 0.0], [0.0, 0.0, 9.0], [9.0, 0.0, 9.0]];
     let points = points.map(|[x, y, z]| HwVec3 { x, y, z });

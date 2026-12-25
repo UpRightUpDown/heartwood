@@ -57,6 +57,7 @@ constants! { i32:
     HW_SKETCH_SPLINE = 6,
     HW_SKETCH_CLOSED_SPLINE = 7,
     HW_SKETCH_BEZIER = 8,
+    HW_SKETCH_NURBS = 9,
     HW_OUTSIDE = 0,
     HW_INSIDE = 1,
     HW_ON_BOUNDARY = 2,
@@ -141,9 +142,24 @@ structs! {
         at_start: i32,
         other: u32,
         closed: i32,
+        other_end: i32,
+        unused: i32,
         from: HwVec2,
         to: HwVec2,
         size: f64,
+    }
+    HwSegment {
+        kind: i32,
+        turn: i32,
+        wire: u32,
+        hole: i32,
+        curve: u32,
+        segment: u32,
+        corner: i32,
+        unused: i32,
+        start: HwVec2,
+        end: HwVec2,
+        v: [f64; 7],
     }
     HwMass { volume: f64, area: f64, centroid: HwVec3, inertia: [[f64; 3]; 3], error: f64 }
     HwPlace { side: i32, face: u32 }

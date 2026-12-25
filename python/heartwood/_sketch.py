@@ -4,7 +4,7 @@ from ctypes import byref, c_double, c_size_t, c_uint32, c_void_p, cast
 from typing import NamedTuple
 
 from ._library import HwCurve2, HwGap, HwPiece, HwVec2, Object, library, listed
-from ._sweep import Profile
+from ._sweep import Profile, segments_of
 from ._values import number, numbers, placement, whole
 
 (
@@ -32,6 +32,8 @@ class Gap(NamedTuple):
     end: tuple
     size: float
     closed: bool
+    #: Which end of the other curve is near, "start" or "end". None between them.
+    other_end: str | None = None
 
 
 class Piece(NamedTuple):
@@ -151,6 +153,19 @@ class Regions:
         library.hw_regions_at(self._object, x, y, byref(out), None)
         return number(out.value)
 
+    def piece_at(self, x, y):
+        """The number of the piece that a point lies on, or None. The pieces have the
+        order of `pieces`."""
+        region, piece = c_uint32(), c_uint32()
+        library.hw_regions_at(self._object, x, y, byref(region), byref(piece))
+        return number(piece.value)
+
+    @property
+    def segments(self):
+        """The shapes of all pieces, in the order of `pieces`, as a list of `Segment`."""
+        functions = library.hw_regions_segments, library.hw_regions_nurbs
+        return segments_of(self._object, *functions)
+
     def profile(self, *regions) -> Profile:
         """One or several regions as a profile. Curves between two of them vanish.
         Without a number all regions are joined."""
@@ -180,5 +195,7 @@ class Regions:
         for g in listed(library.hw_regions_gaps, HwGap, self._object):
             start = getattr(g, "from")
             ends = (start.x, start.y), (g.to.x, g.to.y)
-            out.append(Gap(g.curve, bool(g.at_start), g.other, *ends, g.size, bool(g.closed)))
+            near = {0: "start", 1: "end"}.get(g.other_end)
+            size = g.size, bool(g.closed), near
+            out.append(Gap(g.curve, bool(g.at_start), g.other, *ends, *size))
         return out

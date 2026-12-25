@@ -302,6 +302,8 @@ HW_API HwStatus hw_pipe(const HwProfile *profile, const HwPath *path, HwBody **o
 #define HW_SKETCH_SPLINE 6
 #define HW_SKETCH_CLOSED_SPLINE 7
 #define HW_SKETCH_BEZIER 8
+/* Only in results: a free-form curve, see hw_profile_nurbs. */
+#define HW_SKETCH_NURBS 9
 
 typedef struct HwCurve2 {
     int32_t kind;
@@ -356,6 +358,10 @@ typedef struct HwGap {
     uint32_t other;
     /* Whether it was closed. */
     int32_t closed;
+    /* Which end of the other curve is near, 0 for the start and 1 for the end, or -1
+     * when it is a place between them. */
+    int32_t other_end;
+    int32_t unused;
     /* The end, and the closest place on the other curve. */
     HwVec2 from;
     HwVec2 to;
@@ -363,6 +369,46 @@ typedef struct HwGap {
 } HwGap;
 HW_API HwStatus hw_regions_gaps(const HwRegions *regions, HwGap *gaps, size_t capacity,
                                 size_t *count);
+
+/* The shape of a segment of a profile, or of a piece of a sketch, for drawing it. In
+ * `v` are the numbers that HwCurve2 has for that kind, and `turn` says which way it
+ * runs from `start` to `end`. The kinds are HW_SKETCH_LINE, HW_SKETCH_ARC_AROUND,
+ * HW_SKETCH_CIRCLE, HW_SKETCH_ELLIPSE_ARC and HW_SKETCH_NURBS, which has no numbers
+ * in `v`. */
+typedef struct HwSegment {
+    int32_t kind;
+    int32_t turn;
+    /* The closed boundary of the profile that it belongs to, and whether that is a
+     * hole. The region is always to the left of the way that the segment runs.
+     * HW_NONE for a piece. */
+    uint32_t wire;
+    int32_t hole;
+    /* Where it came from. In a profile of a sketch, `curve` is the number of the curve
+     * and `segment` that of the piece. In a profile that was drawn they are the wire
+     * and the segment of it, in the order of drawing. After hw_profile_boolean the
+     * curves of the second profile have numbers from 1 + the largest `curve` in the
+     * first one on. */
+    uint32_t curve;
+    uint32_t segment;
+    /* Whether hw_profile_offset made it for the corner after that segment. */
+    int32_t corner;
+    int32_t unused;
+    HwVec2 start;
+    HwVec2 end;
+    double v[7];
+} HwSegment;
+/* The shapes of all pieces, in the order of their numbers. */
+HW_API HwStatus hw_regions_segments(const HwRegions *regions, HwSegment *segments,
+                                    size_t capacity, size_t *count);
+/* The segments of all boundaries of a profile, one boundary after another. */
+HW_API HwStatus hw_profile_segments(const HwProfile *profile, HwSegment *segments,
+                                    size_t capacity, size_t *count);
+/* A free-form piece or segment in numbers: the degree p, the number n of its control
+ * points, n + p + 1 knots, and then x, y and the weight of every control point. */
+HW_API HwStatus hw_regions_nurbs(const HwRegions *regions, uint32_t piece, double *numbers,
+                                 size_t capacity, size_t *count);
+HW_API HwStatus hw_profile_nurbs(const HwProfile *profile, uint32_t segment, double *numbers,
+                                 size_t capacity, size_t *count);
 
 /* Moves the boundary of a profile outwards, or inwards when `distance` is negative.
  * Parts may join, split and vanish. When nothing is left, *out is NULL and the

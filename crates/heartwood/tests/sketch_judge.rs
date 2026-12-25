@@ -357,7 +357,7 @@ impl Region {
             }
             at.sort_by(|a, b| a.0.total_cmp(&b.0));
             for x in at.windows(2) {
-                if x[1].0 - x[0].0 > SIDE && self.has((0.5 * (x[0].0 + x[1].0), y)) {
+                if x[1].0 - x[0].0 > SIDE && self.has((x[0].0 + 0.4837 * (x[1].0 - x[0].0), y)) {
                     sum += x[1].1 - x[0].1;
                 }
             }

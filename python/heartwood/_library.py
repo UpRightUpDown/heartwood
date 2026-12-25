@@ -87,9 +87,27 @@ class HwGap(ctypes.Structure):
         ("at_start", c_int32),
         ("other", c_uint32),
         ("closed", c_int32),
+        ("other_end", c_int32),
+        ("unused", c_int32),
         ("from", HwVec2),
         ("to", HwVec2),
         ("size", c_double),
+    ]
+
+
+class HwSegment(ctypes.Structure):
+    _fields_ = [
+        ("kind", c_int32),
+        ("turn", c_int32),
+        ("wire", c_uint32),
+        ("hole", c_int32),
+        ("curve", c_uint32),
+        ("segment", c_uint32),
+        ("corner", c_int32),
+        ("unused", c_int32),
+        ("start", HwVec2),
+        ("end", HwVec2),
+        ("v", c_double * 7),
     ]
 
 
@@ -270,6 +288,10 @@ FUNCTIONS = {
     "hw_regions_profile": [OBJECT, IDS, c_size_t, OBJECTS],
     "hw_regions_pieces": [OBJECT, POINTER(HwPiece), c_size_t, SIZE],
     "hw_regions_gaps": [OBJECT, POINTER(HwGap), c_size_t, SIZE],
+    "hw_regions_segments": [OBJECT, POINTER(HwSegment), c_size_t, SIZE],
+    "hw_profile_segments": [OBJECT, POINTER(HwSegment), c_size_t, SIZE],
+    "hw_regions_nurbs": [OBJECT, c_uint32, NUMBER, c_size_t, SIZE],
+    "hw_profile_nurbs": [OBJECT, c_uint32, NUMBER, c_size_t, SIZE],
     "hw_profile_offset": [OBJECT, c_double, c_double, c_double, OBJECTS],
     "hw_profile_boolean": [OBJECT, OBJECT, c_int32, OBJECTS],
     "hw_mass": [OBJECT, POINTER(HwMass)],

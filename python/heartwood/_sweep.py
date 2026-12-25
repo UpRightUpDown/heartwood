@@ -2,19 +2,22 @@
 
 import math
 from ctypes import byref, c_double, c_void_p
+from typing import NamedTuple
 
 from ._body import Body, made
 from ._library import (
     ArgumentError,
     HwDraw,
     HwFrame,
+    HwSegment,
     HwStep,
     HwVec3,
     KindError,
     Object,
     library,
+    listed,
 )
-from ._values import ORIGIN, axis, frame_of, numbers, placement, rows, struct
+from ._values import ORIGIN, axis, frame_of, number, numbers, placement, rows, struct
 
 (
     _MOVE_TO,
@@ -58,6 +61,69 @@ def _need(thing, kind):
     if not isinstance(thing, kind):
         raise KindError(f"a {kind.__name__} is needed here, not {type(thing).__name__}")
     return thing._built()
+
+
+_KINDS = {0: "line", 2: "arc", 3: "circle", 5: "ellipse", 9: "nurbs"}
+
+
+class Segment(NamedTuple):
+    """The shape of a segment of a profile, or of a piece of a sketch."""
+
+    #: "line", "arc", "circle", "ellipse" for all or a part of one, or "nurbs".
+    kind: str
+    start: tuple
+    end: tuple
+    #: The way it runs around its centre from start to end.
+    clockwise: bool
+    #: For arcs, circles and ellipses.
+    center: tuple | None
+    #: One number for an arc or a circle, and both half axes for an ellipse.
+    radii: tuple
+    #: The angle of the first half axis of an ellipse, and those of its two ends.
+    tilt: float
+    angles: tuple
+    #: For free-form curves: the degree, the knots, and x, y and weight of each
+    #: control point.
+    nurbs: tuple | None
+    #: Where it came from. In a profile of a sketch these are the numbers of the curve
+    #: and of the piece. In one that was drawn they are the wire and the segment in it.
+    #: After `a + b`, `a - b` or `a & b` the curves of `b` are counted on from the
+    #: largest number in `a`.
+    curve: int
+    segment: int
+    #: Whether an offset made it for the corner after that segment.
+    corner: bool
+    #: The closed boundary that it belongs to, or None for a piece, and whether that is
+    #: a hole.
+    wire: int | None
+    hole: bool
+
+
+def segments_of(thing, segments, nurbs):
+    out = []
+    for i, s in enumerate(listed(segments, HwSegment, thing)):
+        kind, v = _KINDS[s.kind], tuple(s.v)
+        start, end = (s.start.x, s.start.y), (s.end.x, s.end.y)
+        center, radii, tilt, angles, curve = None, (), 0.0, (), None
+        if kind in ("arc", "circle", "ellipse"):
+            center = v[:2]
+        if kind == "arc":
+            radii = (math.dist(center, start),)
+        elif kind == "circle":
+            radii = v[2:3]
+        elif kind == "ellipse":
+            radii, tilt, angles = v[2:4], v[4], v[5:7]
+        elif kind == "nurbs":
+            x = list(listed(nurbs, c_double, thing, i))
+            degree, count = int(x[0]), int(x[1])
+            knots, rest = x[2 : count + degree + 3], x[count + degree + 3 :]
+            points = tuple(tuple(rest[k : k + 3]) for k in range(0, len(rest), 3))
+            curve = (degree, tuple(knots), points)
+        where = s.curve, s.segment, bool(s.corner), number(s.wire), bool(s.hole)
+        clockwise = kind not in ("line", "nurbs") and s.turn == 1
+        shape = start, end, clockwise, center, radii, tilt, angles, curve
+        out.append(Segment(kind, *shape, *where))
+    return out
 
 
 class Profile(_Drawing):
@@ -173,6 +239,13 @@ class Profile(_Drawing):
         out = c_double()
         library.hw_profile_area(self._built(), byref(out))
         return out.value
+
+    @property
+    def segments(self):
+        """The segments of all boundaries, as a list of `Segment`. The region is to the
+        left of each."""
+        functions = library.hw_profile_segments, library.hw_profile_nurbs
+        return segments_of(self._built(), *functions)
 
     def offset(self, distance, *, sharp=False, tolerance=0.0):
         """The profile with its boundary moved outwards, or inwards by a negative

@@ -43,7 +43,7 @@ from ._library import (
 )
 from ._mesh import Drawing, Mesh
 from ._sketch import Gap, Piece, Regions, Sketch
-from ._sweep import Path, Profile, extrude, extrude_between, pipe, revolve
+from ._sweep import Path, Profile, Segment, extrude, extrude_between, pipe, revolve
 from ._values import Box, Closest, Curve, Frame, Hit, Mass, Place, Surface, Vec3
 
 __version__ = _library_functions.hw_version().decode()
@@ -77,6 +77,7 @@ __all__ = [
     "Profile",
     "ProfileError",
     "Regions",
+    "Segment",
     "Sketch",
     "StepError",
     "Surface",

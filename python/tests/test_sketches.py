@@ -67,9 +67,46 @@ class Sketches(unittest.TestCase):
         (gap,) = r.gaps
         self.assertAlmostEqual(gap.size, 0.001)
         self.assertFalse(gap.closed)
+        self.assertEqual((gap.at_start, gap.other_end), (False, "start"))
         r = s.regions(close=0.01)
         self.assertEqual((len(r), r.gaps[0].closed), (1, True))
         self.assertAlmostEqual(r.area(0), 6, places=2)
+
+    def test_shapes_and_names_reach_the_program(self):
+        r = plate().regions()
+        self.assertEqual(len(r.segments), len(r.pieces))
+        self.assertEqual(r.segments[r.piece_at(6, 1)].curve, 4)
+        self.assertIsNone(r.piece_at(1, 1))
+        p = r.profile(r.at(1, 1))
+        self.assertEqual(sorted(s.curve for s in p.segments), [0, 2, 3, 4, 5])
+        (hole,) = (s for s in p.segments if s.hole)
+        self.assertEqual((hole.kind, hole.center, hole.radii), ("circle", (3, 2.5), (1,)))
+        # Four sides, and an arc for each corner with the name of the side before it.
+        out = p.offset(1).segments
+        corners = [s for s in out if s.corner]
+        self.assertEqual({s.curve for s in corners}, {0, 2, 3, 4})
+        for s in corners:
+            self.assertEqual(s.kind, "arc")
+            self.assertAlmostEqual(s.radii[0], 1)
+            self.assertFalse(s.clockwise)
+        # The sides of the second profile have names of their own.
+        a = hw.Profile().rectangle((0, 0), (4, 4))
+        b = hw.Profile().rectangle((2, 2), (6, 6))
+        names = {(s.curve, s.segment) for s in (a + b).segments}
+        self.assertEqual(names, {(w, k) for w in (0, 1) for k in range(4)})
+
+    def test_shapes_of_ellipses_and_splines(self):
+        s = hw.Sketch()
+        s.ellipse((0, 0), (3, 2), 0.5)
+        s.spline([(5, 0), (6, 1), (8, 0)])
+        s.line((8, 0), (5, 0))
+        ellipse, spline, line = s.regions().segments
+        self.assertEqual((ellipse.kind, spline.kind, line.kind), ("ellipse", "nurbs", "line"))
+        self.assertAlmostEqual(ellipse.tilt, 0.5)
+        self.assertAlmostEqual(ellipse.angles[1] - ellipse.angles[0], 2 * PI)
+        degree, knots, points = spline.nurbs
+        self.assertEqual(len(knots), degree + len(points) + 1)
+        self.assertEqual(points[0], (5, 0, 1))
 
     def test_offsets_and_booleans(self):
         p = hw.Profile().rectangle((0, 0), (10, 5))
