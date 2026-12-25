@@ -334,3 +334,34 @@ fn a_version_adds_only_what_is_new() {
         assert!(size() - before < 100 && first > 1000, "{} {first}", size() - before);
     }
 }
+
+/// The test runs itself once more in a shell that lets no file grow beyond some thousand
+/// bytes. There the second version does not fit, and nothing of it stays.
+#[cfg(unix)]
+#[test]
+fn a_version_that_does_not_fit_leaves_nothing_behind() {
+    const NAME: &str = "a_version_that_does_not_fit_leaves_nothing_behind";
+    const PLACE: &str = "HEARTWOOD_BREAK_FILES";
+    let balls = |n: usize| -> Vec<(String, Body)> {
+        let ball = |i: usize| sphere(&Frame::WORLD.at(vec3(3.0 * i as f64, 0.1, 0.2)), 1.3);
+        (0..n).map(|i| (format!("ball {i}"), ball(i))).collect()
+    };
+    if let Some(path) = std::env::var_os(PLACE) {
+        let mut v = Versions::open(&PathBuf::from(path)).unwrap();
+        assert!(v.append(balls(900)).is_err());
+        return;
+    }
+    let path = place("full").join("a.hw");
+    Versions::open(&path).unwrap().append(balls(1)).unwrap();
+    let before = fs::read(&path).unwrap();
+    let done = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 16; exec \"$0\" --exact \"$1\""])
+        .arg(std::env::current_exe().unwrap())
+        .arg(NAME)
+        .env(PLACE, &path)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stdout).into_owned();
+    assert!(done.status.success() && said.contains("1 passed"), "{said}");
+    assert!(fs::read(&path).unwrap() == before);
+}
