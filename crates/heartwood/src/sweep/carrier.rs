@@ -55,7 +55,7 @@ pub(super) fn extruded(
 fn pushed(s: &Segment, f: &Frame, dir: Vec3, (lo, hi): (f64, f64)) -> Result<Wall, SweepError> {
     let c = spline::lifted(s, &Cut::square(*f));
     let made = NurbsSurface::extrude(&c, dir, lo, hi).map_err(|_| SweepError::Flat)?;
-    Ok((Surface::nurbs(&made).map_err(SweepError::Surface)?, true))
+    Ok((Surface::exact_nurbs(&made).map_err(SweepError::Surface)?, true))
 }
 
 /// A segment turned about the axis `x = 0` of its own plane. The origin of `f`
@@ -113,7 +113,7 @@ pub(super) fn revolved(s: &Segment, f: &Frame) -> Result<Wall, SweepError> {
 fn spun(s: &Segment, f: &Frame) -> Result<Wall, SweepError> {
     let c = spline::lifted(s, &Cut::square(*f));
     let made = NurbsSurface::revolve(&c, f.o, f.y, 0.0, TAU).map_err(|_| SweepError::BadAxis)?;
-    Ok((Surface::nurbs(&made).map_err(SweepError::Surface)?, true))
+    Ok((Surface::exact_nurbs(&made).map_err(SweepError::Surface)?, true))
 }
 
 /// A segment on `f` that moves along `f.z` and to its own left by `lean` for
@@ -244,5 +244,5 @@ pub(super) fn free(
         rows.concat(),
     );
     let s = s.map_err(|_| SweepError::Surface(FreeError::Folded))?;
-    Ok((Surface::nurbs(&s).map_err(SweepError::Surface)?, true))
+    Ok((Surface::exact_nurbs(&s).map_err(SweepError::Surface)?, true))
 }

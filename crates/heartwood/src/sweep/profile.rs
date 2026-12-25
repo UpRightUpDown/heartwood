@@ -686,7 +686,9 @@ fn joined(p: &Segment, q: &Segment, run: &mut Run) -> Option<Segment> {
                 let shape = Shape::Arc { c, r, sweep: TAU.copysign(sweep) };
                 return Some(Segment { a: p.a, b: p.a, shape, id: p.id });
             }
-            Segment::arc(p.a, q.b, c, sweep > 0.0, p.id).filter(|s| !s.is_ring() && !s.is_line())
+            // Past a full turn, the arc between the ends is only what is too much.
+            let whole = |s: &Segment| matches!(s.shape, Shape::Arc { sweep, .. } if sweep.abs() > 0.5 * turn.abs());
+            Segment::arc(p.a, q.b, c, sweep > 0.0, p.id).filter(|s| !s.is_ring() && whole(s))
         }
         (
             &Shape::Ellipse { c, u, a, b, from, sweep },

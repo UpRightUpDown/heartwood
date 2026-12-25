@@ -88,6 +88,11 @@ impl Surface {
         Ok(Surface::Nurbs(Arc::new(Free::new(s)?)))
     }
 
+    /// The same for a surface that ends exactly where its faces do, as [`Free::exact`].
+    pub(crate) fn exact_nurbs(s: &NurbsSurface) -> Result<Surface, super::free::FreeError> {
+        Ok(Surface::Nurbs(Arc::new(Free::exact(s)?)))
+    }
+
     /// The free-form surface, if it is one.
     #[inline]
     pub fn free(&self) -> Option<&Free> {

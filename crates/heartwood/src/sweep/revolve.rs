@@ -18,7 +18,9 @@ use std::sync::Arc;
 /// The axis must lie in the plane of the profile, and the profile on one side of
 /// it. The profile may touch the axis along segments or at corners. Those
 /// segments sweep out nothing, and the body is closed there. In a whole turn, a
-/// full circle may touch it too.
+/// full circle may touch it too. A curve that ends on the axis needs an angle of at least
+/// 0.0011, and as much left to a whole turn, unless it is an arc around a point of the
+/// axis.
 pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Body, SweepError> {
     if !(angle.is_finite() && angle != 0.0 && angle.abs() <= TAU + 1e-9) {
         return Err(SweepError::BadAngle);
@@ -51,6 +53,10 @@ pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Bod
     let mut segs: Vec<Segment> = p.segs.iter().map(|s| s.seen_from(o, x, y)).collect();
     let whole = (TAU - angle.abs()) * reach(&segs) <= EXACT;
     settle(&mut segs, whole)?;
+    if let Some(s) = segs.iter().rfind(|s| whole && beside_axis(s).is_some()) {
+        // The circle has moved, and a hole that touches the axis meets its outline.
+        limits::still_a_profile(&segs, &p.wires).map_err(|_| SweepError::TouchesAxis(s.id))?;
+    }
     let to_world = |d: Vec2| f.x * d.x + f.y * d.y;
     let start = Frame { o: f.o + to_world(o), x: to_world(x), y: to_world(y), z: f.z };
     if whole {
@@ -163,6 +169,11 @@ pub(super) fn full(segs: &[Segment], wires: &[Wire], f: &Frame) -> Result<Body, 
     Ok(b)
 }
 
+/// Where a free-form wall ends on the axis, the chart of its face takes two ends that are
+/// closer than 1e-3 radians for one (`join` in `topo/chart.rs`). A face between such ends
+/// would be empty. This is a little more than that.
+const AT_A_TIP: f64 = 1.1e-3;
+
 /// A turn by less than a whole one, from the frame `f` on.
 fn partial(segs: &[Segment], wires: &[Wire], f: &Frame, angle: f64) -> Result<Body, SweepError> {
     // Both ends must be apart all along a segment, but for where it starts or ends on
@@ -189,6 +200,10 @@ fn partial(segs: &[Segment], wires: &[Wire], f: &Frame, angle: f64) -> Result<Bo
     for w in wires {
         for k in w.range().filter(|&k| !on_axis(&segs[k])) {
             let over = wall(&segs[k], f)?;
+            let tip = over.0.free().is_some_and(|s| !s.poles().is_empty());
+            if tip && angle.min(TAU - angle) < AT_A_TIP {
+                return Err(SweepError::TooThin(segs[k].id));
+            }
             let (e0, e1) = (r0.edges[k], r1.edges[k]);
             if segs[k].is_ring() {
                 section::wall(&mut b, over, &[&[fin(e0, false)], &[fin(e1, true)]]);

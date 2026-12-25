@@ -27,7 +27,7 @@ pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     if !(height <= 4.0 * REACH && s.bounds().max_abs() <= REACH) {
         return Err(SweepError::TooFar);
     }
-    let near = Surface::nurbs(s).map_err(SweepError::Surface)?;
+    let near = Surface::exact_nurbs(s).map_err(SweepError::Surface)?;
     let free = near.free().expect("just made");
     if s.closed_u() || s.closed_v() || !free.poles().is_empty() {
         let whole = super::SegmentId { wire: 0, segment: 0 };
@@ -54,8 +54,8 @@ pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     let around = s.breaks().0.len() - 1;
     apart::clear_when_pushed(s.patches().map(of), around, &along, height)
         .map_err(|e| if e.gave_up { SweepError::NotProved } else { SweepError::Contact })?;
-    let far =
-        Surface::nurbs(&s.transformed(&Transform::translate(by))).map_err(SweepError::Surface)?;
+    let far = Surface::exact_nurbs(&s.transformed(&Transform::translate(by)))
+        .map_err(SweepError::Surface)?;
 
     // The border, once around the normal of the surface. Each side has its curve
     // and says whether it runs along it.
@@ -170,7 +170,7 @@ fn wall(c: &NurbsCurve, by: Vec3) -> Result<(Surface, bool), SweepError> {
         return Ok((Surface::Plane(Frame::from_zx(p, n, by)), true));
     }
     let s = NurbsSurface::extrude(c, by, 0.0, 1.0).map_err(|_| SweepError::Flat)?;
-    let s = Surface::nurbs(&s).map_err(SweepError::Surface)?;
+    let s = Surface::exact_nurbs(&s).map_err(SweepError::Surface)?;
     let m = 0.5 * (t0 + t1);
     let (p, d) = c.d1(m);
     let natural = s.normal(p + by * 0.5).dot(d.cross(by)) > 0.0;

@@ -547,6 +547,9 @@ impl Path {
                     Way::Bend(b) => Piece::arc(a, start, b.c, b.axis),
                     Way::Curve(c) => Piece::curve(c, a, start),
                 };
+                if moved.is_none() {
+                    self.error.get_or_insert(PathError::BadPiece(i));
+                }
                 self.pieces.push((moved.unwrap_or(last), i));
             }
         }
@@ -610,8 +613,11 @@ fn joined(p: &Piece, q: &Piece, run: &mut Run) -> Option<Piece> {
     match (&p.way, &q.way) {
         (Way::Line, Way::Line) => run.goes_on(p.b, q.b).then(|| Piece::line(p.a, q.b)),
         (Way::Bend(b), Way::Bend(d)) => {
-            let same = run.has_arc(d.c, q.a.dist(d.c), d.axis) && b.angle + d.angle <= TAU + 1e-6;
-            same.then(|| Piece::arc(p.a, q.b, b.c, b.axis)).flatten()
+            let sum = b.angle + d.angle;
+            let same = run.has_arc(d.c, q.a.dist(d.c), d.axis) && sum <= TAU + 1e-6;
+            // Past a full turn, the arc between the ends is only what is too much.
+            let whole = |p: &Piece| matches!(&p.way, Way::Bend(w) if w.angle > 0.5 * sum);
+            same.then(|| Piece::arc(p.a, q.b, b.c, b.axis)).flatten().filter(whole)
         }
         _ => None,
     }

@@ -1,9 +1,9 @@
-//! What a review of the sweeps found.
+//! What the reviews of the sweeps found.
 //!
-//! Each ignored test is one fault, reduced to a few numbers. It fails today and
-//! should pass after the repair. The random tests at the end pass, and judge
-//! sweeps with formulas that share no code with the kernel. The report is
-//! `docs/research/review-sweeps.md`.
+//! Each test up to the random ones is one fault, or a case next to one, reduced to a few
+//! numbers. Those that run guard its repair, and the ignored ones are open and fail
+//! today. The random tests at the end judge sweeps with formulas that share no code with
+//! the kernel. `docs/research/review-sweeps.md` is the report of the first review.
 
 use heartwood::TOL;
 use heartwood::audit::{Rng, audit_body, winding};
@@ -58,6 +58,158 @@ fn a_ring_with_a_gap_below_the_tolerance() {
     let mut path = Path::start(Vec3::X * 10.0);
     path.arc_through(Vec3::X * -10.0, vec3(10.0, -3e-7, 0.0));
     refused("ring", pipe(&circle(path.start_frame(), 9.0), &path));
+}
+
+/// The part past the full turn is not all there is of the path.
+#[test]
+fn a_ring_that_goes_past_its_start() {
+    for (big, past) in [(10.0, 5e-7), (100.0, 5e-5), (100.0, 9e-5)] {
+        let mut path = Path::start(vec3(big, 0.0, 0.0));
+        path.arc_through(vec3(0.0, big, 0.0), vec3(-big, 0.0, 0.0));
+        path.arc_through(vec3(0.0, -big, 0.0), vec3(big, past, 0.0));
+        refused("ring", pipe(&circle(path.start_frame(), 1.0), &path));
+        // The same in a drawing: a disc whose rim runs into the first corner of a wedge.
+        let mut d = Profile::on(W);
+        d.move_to((big, 0.0)).arc_to((0.0, 0.0), (-big, 0.0), Turn::Left);
+        d.arc_to((0.0, 0.0), (big, past), Turn::Left).line_to((3.0 * big, 1.0)).close();
+        assert!(d.build().is_err(), "{big} {past}: {:?}", d.build().map(|p| p.area()));
+    }
+}
+
+/// A round pipe from one end of a ring almost to the other. The walls reach beyond the
+/// border of their faces, but not over the gap.
+#[test]
+fn rings_with_a_small_gap() {
+    let sound = |b: &Body, want: f64, what: &str| {
+        let got = volume(b);
+        assert!((got / want - 1.0).abs() < 1e-7, "{what}: {got}, not {want}");
+        check(b, 1e-6).unwrap_or_else(|e| panic!("{what}: {e}"));
+        audit_body(b).unwrap_or_else(|e| panic!("{what}: {e}"));
+    };
+    for big in [1.0, 10.0, 100.0] {
+        let r = 0.1 * big;
+        for gap in [1e-6, 1e-5, 1e-4, 1e-3, 3e-3, 1e-2, 0.1, 0.5] {
+            let turns = 1.0 - gap / (TAU * big);
+            let h = Helix::new(W, big, 0.0, turns);
+            let what = format!("coil, {big}, {gap:e}");
+            let b = coil(&circle(h.start_frame(), r), &h);
+            // The inner side has a smaller gap than the path.
+            sound(
+                &b.unwrap_or_else(|e| panic!("{what}: {e}")),
+                PI * r * r * TAU * big * turns,
+                &what,
+            );
+        }
+    }
+    let ring = |n: i32, gap: f64| {
+        let big = 100.0;
+        let points: Vec<Vec3> = (0..=n)
+            .map(|i| {
+                let a = (TAU - gap / big) * f64::from(i) / f64::from(n);
+                vec3(big * a.cos(), big * a.sin(), 0.0)
+            })
+            .collect();
+        let mut path = Path::start(points[0]);
+        path.spline_to(&points[1..]);
+        (pipe(&circle(path.start_frame(), 10.0), &path), PI * 100.0 * path.length())
+    };
+    for (n, gap) in [(48, 0.2), (96, 0.2), (48, 1e-2), (96, 1e-3)] {
+        let what = format!("spline, {n}, {gap:e}");
+        let (b, want) = ring(n, gap);
+        sound(&b.unwrap_or_else(|e| panic!("{what}: {e}")), want, &what);
+    }
+    // The ends of this curve lean towards each other by 4e-4 each, so the caps cross.
+    refused("ring", ring(48, 1e-3).0);
+}
+
+/// A turn that almost comes round, of a curve that ends on the axis. The two ends meet
+/// there, and next to it they are closer than any margin.
+#[test]
+fn a_turn_with_a_small_gap_at_its_tips() {
+    let mut d = Profile::on(SIDE);
+    d.move_to((0.0, -10.0)).spline_to(&[(8.0, -7.0), (11.0, 1.0), (7.0, 8.0), (0.0, 10.0)]);
+    let p = d.close().build().unwrap();
+    let whole = volume(&revolve(&p, Vec3::ZERO, Vec3::Z, TAU).unwrap());
+    for a in [1.2e-3, 1e-2, 0.1] {
+        for angle in [a, TAU - a] {
+            let b = revolve(&p, Vec3::ZERO, Vec3::Z, angle).unwrap();
+            let want = whole * angle / TAU;
+            assert!((volume(&b) / want - 1.0).abs() < 1e-9, "{angle}: {}", volume(&b));
+            check(&b, 1e-6).unwrap();
+            audit_body(&b).unwrap();
+        }
+    }
+    // These had no volume at all.
+    for a in [1e-6, 1e-4, 9e-4] {
+        for angle in [a, TAU - a] {
+            refused(&format!("{angle}"), revolve(&p, Vec3::ZERO, Vec3::Z, angle));
+        }
+    }
+}
+
+/// The same between a wall and its next turn, which is above it, and with a frame that
+/// has turned by the time it comes back. These were right before, too.
+#[test]
+fn a_spring_that_almost_touches_itself() {
+    let sound = |b: &Body, want: f64, what: &str| {
+        let got = volume(b);
+        assert!((got / want - 1.0).abs() < 1e-9, "{what}: {got}, not {want}");
+        check(b, 1e-6).unwrap_or_else(|e| panic!("{what}: {e}"));
+        audit_body(b).unwrap_or_else(|e| panic!("{what}: {e}"));
+    };
+    let h = Helix::new(W, 10.0, 2.0, 2.5);
+    let turn = (TAU * 10.0).hypot(2.0);
+    for gap in [0.1, 1e-2, 1e-3] {
+        let half = 0.5 * (2.0 - gap) * TAU * 10.0 / turn;
+        let mut bar = Profile::on(h.start_frame());
+        bar.rectangle((-0.4, -half), (0.4, half));
+        let b = coil(&bar.build().unwrap(), &h).unwrap();
+        sound(&b, 1.6 * half * 2.5 * turn, &format!("spring, {gap:e}"));
+    }
+    for gap in [0.05, 1e-3] {
+        // The curve is about 107.7 times as fast as `a` at the gap.
+        let at = |a: f64| vec3(100.0 * a.cos(), 100.0 * a.sin(), 20.0 * (2.0 * a).sin());
+        let points: Vec<Vec3> =
+            (0..=400).map(|i| at((TAU - gap / 107.7) * f64::from(i) / 400.0)).collect();
+        let mut path = Path::start(points[0]);
+        path.spline_to(&points[1..]);
+        let b = pipe(&square(path.start_frame(), 10.0), &path).unwrap();
+        sound(&b, 400.0 * path.length(), &format!("ring, {gap:e}"));
+    }
+}
+
+/// The same across a wall: a tube with a slit along it. This was right before, too.
+#[test]
+fn a_tube_with_a_narrow_slit() {
+    let points = [vec3(0.0, 0.0, 0.0), vec3(2.0, 1.0, 9.0), vec3(-1.0, 3.0, 20.0)];
+    let mut path = Path::start(points[0]);
+    path.spline_to(&points[1..]);
+    for gap in [1e-5f64, 1e-3, 1e-2, 0.05, 0.3] {
+        let (a, b) = ((0.5 * gap).asin(), (0.5 * gap / 0.8).asin());
+        let at = |r: f64, a: f64| (r * a.cos(), r * a.sin());
+        let mut d = Profile::on(path.start_frame());
+        d.move_to(at(1.0, a)).arc_to((0.0, 0.0), at(1.0, -a), Turn::Left);
+        d.line_to(at(0.8, -b)).arc_to((0.0, 0.0), at(0.8, b), Turn::Right).close();
+        let p = d.build().unwrap();
+        let b = pipe(&p, &path).unwrap_or_else(|e| panic!("{gap:e}: {e}"));
+        let mut mid = Profile::on(path.start_frame());
+        mid.circle((0.0, 0.0), 1.0).circle((0.0, 0.0), 0.8);
+        let whole = volume(&pipe(&mid.build().unwrap(), &path).unwrap());
+        // The slit takes out a strip that hardly moves off the path's length.
+        let got = volume(&b);
+        assert!(got < whole && got > whole * (1.0 - 0.3 * gap) - 1e-9, "{gap:e}: {got}, {whole}");
+        check(&b, 1e-6).unwrap_or_else(|e| panic!("{gap:e}: {e}"));
+        audit_body(&b).unwrap_or_else(|e| panic!("{gap:e}: {e}"));
+    }
+}
+
+/// Both circles are farther than the tolerance from each other, but the turn puts both
+/// on the axis.
+#[test]
+fn a_hole_and_its_rim_next_to_the_axis() {
+    let mut d = Profile::on(SIDE);
+    d.circle((2.0 - 9e-8, 0.0), 2.0).circle((1.0 + 9e-8, 0.0), 1.0);
+    refused("ring", revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, TAU));
 }
 
 #[test]
