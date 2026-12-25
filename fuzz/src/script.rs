@@ -39,7 +39,7 @@ fn affordable(data: &[u8], bodies: &[&Body]) -> bool {
         return false;
     }
     let free = bodies.iter().flat_map(|b| b.faces()).any(|f| f.1.surface.free().is_some());
-    !free || data.iter().fold(0u8, |h, b| h.wrapping_mul(31) ^ b) % 8 == 0
+    !free || data.iter().fold(0u8, |h, b| h.wrapping_mul(31) ^ b).is_multiple_of(8)
 }
 
 /// Prints the numbers of a step, for making a test of it.
@@ -421,7 +421,7 @@ impl State<'_> {
         if self.keep("move", c.clone()) && far < 1e4 {
             let v = watch(self.data, "volume", || (mass::volume(&b), mass::volume(&c)));
             if let Some((v, w)) = v
-                && (v * factor.powi(3) - w).abs() > 1e-6 * w.abs() + 1e-6
+                && (v * factor * factor * factor - w).abs() > 1e-6 * w.abs() + 1e-6
             {
                 self.fault("move changes the volume", &format!("{v} times {factor}^3 became {w}"));
             }

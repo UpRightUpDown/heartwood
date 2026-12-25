@@ -1039,6 +1039,13 @@ impl Solid<'_, '_, '_> {
         self.expand(&mut f.loops);
         let seam = self.remove_seams(&mut f.loops);
         let at = self.geo.get(f.id)?;
+        // One pair of uses makes a seam. Where a loop has nothing but more uses of such
+        // edges, it bounds nothing, and nobody can say what the face is.
+        let gone = |u: &Use| matches!(self.edges[u.edge as usize].shape, Shape::Gone);
+        if f.loops.iter().any(|l| l.iter().all(gone)) {
+            let m = "the boundary of this face uses its seams more than twice";
+            return Err(self.error(at, ErrorKind::Topology, m));
+        }
         let patch = match f.surface {
             SurfaceIn::Exact { surface, same } => {
                 self.faces.push(FaceIn {

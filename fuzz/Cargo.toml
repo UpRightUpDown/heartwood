@@ -50,3 +50,7 @@ bench = false
 
 [profile.release]
 debug = "line-tables-only"
+
+[lints.clippy]
+# `!(x < y)` also catches results that are not a number.
+neg_cmp_op_on_partial_ord = "allow"
