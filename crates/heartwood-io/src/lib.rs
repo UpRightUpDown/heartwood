@@ -395,9 +395,37 @@ struct Readme;
 mod tests {
     use super::*;
     use heartwood::boolean::subtract;
-    use heartwood::math::Frame;
     use heartwood::math::vec::vec3;
+    use heartwood::math::{Frame, Transform, Vec3};
     use heartwood::primitives::{block, cylinder, sphere, torus};
+
+    /// A copy ten times as large needs more points for the same chord. The largest gap
+    /// between the mesh and the ball is what the chord promises.
+    #[test]
+    fn every_size_of_a_copy_keeps_the_chord() {
+        let ball = Placed::from(sphere(&Frame::WORLD, 1.0));
+        let sizes = [1.0, 10.0, 0.1];
+        let copies = sizes.map(|k| ball.moved(&Transform::scale(Vec3::ZERO, k)));
+        let opt = MeshOptions { chord: 0.02, angle: 3.0 };
+        for order in [[0, 1, 2], [1, 2, 0], [2, 1, 0]] {
+            let list = order.map(|i: usize| copies[i].clone());
+            let meshes = mesh_all(&list, &opt).unwrap();
+            for (i, m) in order.into_iter().zip(&meshes) {
+                let gap = |t: &[u32; 3]| {
+                    let [a, b, c] = t.map(|v| {
+                        let [x, y, z] = m.positions[v as usize];
+                        vec3(x, y, z)
+                    });
+                    sizes[i] - ((a + b + c) * (1.0 / 3.0)).norm()
+                };
+                let worst = m.triangles.iter().map(gap).fold(0.0, f64::max);
+                assert!(worst <= opt.chord, "{worst} for a ball of {}", sizes[i]);
+            }
+            let count =
+                |k: usize| meshes[order.iter().position(|i| *i == k).unwrap()].triangles.len();
+            assert!(count(1) > 3 * count(0) && count(0) > count(2));
+        }
+    }
 
     #[test]
     fn the_estimate_is_close_to_the_real_number_of_points() {

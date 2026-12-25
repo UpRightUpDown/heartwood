@@ -223,7 +223,9 @@ pub fn fault(b: &Body, e: &CheckError, tolerance: f64) -> String {
         | CheckError::VertexOffEdge(e, _)
         | CheckError::EdgeOffFace(e, ..) => edge(e),
         CheckError::OpenLoop(f, _) | CheckError::Loops(f) | CheckError::Unbounded(f) => face(f),
-        CheckError::LooseVertex(v) | CheckError::WideVertex(v, _) => b.get_vertex(*v).map(|v| at(v.p)),
+        CheckError::LooseVertex(v) | CheckError::WideVertex(v, _) => {
+            b.get_vertex(*v).map(|v| at(v.p))
+        }
     };
     let limit = match e {
         CheckError::EdgeOffFace(..) => format!(", and {:.1e} is allowed", 4.0 * tolerance),
