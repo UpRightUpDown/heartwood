@@ -370,6 +370,20 @@ pub(super) fn meet(
                 continue;
             }
         }
+        // Where they only touch, the place is known along each curve no better than the
+        // stretch is long. The closest place on the second one belongs to that on the first.
+        let (a, b) = (p.point_at(u), q.point_at(v));
+        if dist(a, b) > TOL || dist(a, x.at) > TOL {
+            let (v, b) = closest(q, a);
+            let gap = dist(a, b);
+            // It is farther only if the stretch came from rounding. The first guess is as
+            // good then, and the piece that has to follow it is looked at once more.
+            if gap <= TOL {
+                let at = a.lerp(b, 0.5);
+                out.push(Hit { i, j, u, v, at, wide, off: 0.5 * gap, end: NO_END });
+                continue;
+            }
+        }
         out.push(Hit { i, j, u, v, at: x.at, wide, off: 0.5 * x.gap, end: NO_END });
     }
     Ok(())
