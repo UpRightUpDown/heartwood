@@ -752,10 +752,10 @@ impl Sew<'_> {
 
     /// A loop of the second body with its old layout, unless an edge gave way to
     /// one of the first body: that one has parameters of its own.
-    fn with_layout(&self, v: Fins, old: &Arc<LoopChart>) -> Loop {
+    fn with_layout(&self, v: Fins, old: Option<&Arc<LoopChart>>) -> Loop {
         let geom = |x: &Fin| self.body.get_edge(x.edge).map(|e| &e.geom);
-        let same = old.is_of(v.iter().map(geom));
-        Loop::with_chart(v, same.then(|| old.clone()))
+        let same = old.filter(|c| c.is_of(v.iter().map(geom)));
+        Loop::with_chart(v, same.cloned())
     }
 
     fn map_vert(&mut self, side: usize, v: VertId) -> VertId {
@@ -831,8 +831,7 @@ impl Sew<'_> {
                         v.reverse();
                         loops.push(Loop::with_chart(v, None));
                     } else {
-                        let layout = &self.ar.bodies[side].chart(id).loops[l.index as usize];
-                        loops.push(self.with_layout(v, layout));
+                        loops.push(self.with_layout(v, old.known_chart()));
                     }
                 }
             }
@@ -956,11 +955,12 @@ impl Sew<'_> {
             if near.contains_key(&id.0) {
                 continue;
             }
-            let chart = b.chart(id);
+            // Nobody has asked for the layout of most of these faces, and perhaps
+            // nobody ever will.
             let mut loops: SmallVec<[Loop; 1]> = SmallVec::with_capacity(face.loops.len());
-            for (i, l) in face.loops.iter().enumerate() {
+            for l in &face.loops {
                 let v = l.iter().map(|&x| self.map_fin(1, x, NONE, false)).collect();
-                loops.push(self.with_layout(v, &chart.loops[i]));
+                loops.push(self.with_layout(v, l.known_chart()));
             }
             let f = Face::with_loops(face.surface.clone(), face.sense, loops).with_tag(face.tag);
             self.body.add_face(f);

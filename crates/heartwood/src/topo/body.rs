@@ -116,7 +116,7 @@ impl Loop {
         Loop::new(v.into_iter().collect(), chart)
     }
     /// The layout, if somebody has worked it out.
-    fn known_chart(&self) -> Option<&Arc<LoopChart>> {
+    pub(crate) fn known_chart(&self) -> Option<&Arc<LoopChart>> {
         match &self.0 {
             Fins::Laid(_, chart) => Some(chart),
             Fins::One(_, cell) => cell.get(),
