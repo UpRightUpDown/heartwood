@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { MessageChannel, Worker } from "node:worker_threads";
-import { out, types } from "../src/index.js";
+import { load, out, Thing, types } from "../src/index.js";
 import { connect, serve } from "../src/worker.js";
 import { start } from "./module.mjs";
 
@@ -192,8 +192,10 @@ const full = "a full memory is a trap: the kind is internal, and the kernel is l
 // all of them. About a million blocks fill 4 GB.
 test("a full memory gives the error that the types name", { todo: full, skip: large }, async () => {
   const kernel = await start();
+  const ball = kernel.sphere(1000);
+  const meshes = [];
   const fill = () => {
-    for (;;) kernel.block(1, 2, 3);
+    for (;;) meshes.push(kernel.make(Thing, "hw_mesh", ball, Float64Array.of(0.01, 0.5)));
   };
   assert.throws(fill, { kind: "too-large" });
 });
@@ -387,4 +389,80 @@ test("the types compile with the library ES2023", { todo: lib, skip: !typescript
   });
   const wrong = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
   assert.deepEqual(wrong, []);
+});
+
+// --------------------------------- what the other tests let pass when it is broken
+
+test("defaults are those that the types promise", async () => {
+  const kernel = await start();
+  const ball = kernel.sphere(5);
+  const said = new TextDecoder().decode(ball.toSTEP());
+  assert.ok(said.includes("SI_UNIT(.MILLI.,.METRE.)"));
+  near(kernel.read(said).parts[0].body.volume, ball.volume);
+  assert.deepEqual(ball.mesh(), ball.mesh({ chord: 0.01, angle: 0.5 }));
+  assert.notEqual(ball.mesh().indices.length, ball.mesh({ chord: 0.1 }).indices.length);
+});
+
+test("a frame without x is right-handed and has its z", async () => {
+  const kernel = await start();
+  for (const z of [[1, 0, 0], [0, -2, 0], [1, 2, 3], [-3, 0.1, 0.2], [0, 0, -1]]) {
+    const { origin, z: up, x } = kernel.path([1, 2, 3]).lineTo([1 + z[0], 2 + z[1], 3 + z[2]]).startFrame;
+    const long = Math.hypot(...z);
+    const box = kernel.block(1, 2, 3, { origin, z });
+    const top = box.findFace({ facing: z });
+    const { point } = box.facePoint(top);
+    // The top lies three along z, whichever way the sides look.
+    near(point.reduce((sum, v, i) => sum + ((v - origin[i]) * z[i]) / long, 0), 3);
+    near(up.reduce((sum, v, i) => sum + v * z[i], 0), long);
+    near(up.reduce((sum, v, i) => sum + v * x[i], 0), 0);
+  }
+});
+
+test("points in one array come in threes", async () => {
+  const block = (await start()).block(1, 1, 1);
+  assert.throws(() => block.locate(new Float64Array(4)), { kind: "argument" });
+  assert.throws(() => block.firstHits(new Float64Array(7)), { kind: "argument" });
+  assert.throws(() => block.firstHits([[0, 0, 0]]), { kind: "argument" });
+});
+
+test("a tag goes to the faces that are named", async () => {
+  const block = (await start()).block(1, 1, 1).tag(9, [2, 4]);
+  assert.deepEqual([...block.faces].filter((id) => block.face(id).tag === 9), [2, 4]);
+});
+
+test("locate uses the tolerance that it gets", async () => {
+  const block = (await start()).block(1, 1, 1);
+  assert.equal(block.locate([[0.5, 0.5, 1.01]])[0].side, "outside");
+  assert.equal(block.locate([[0.5, 0.5, 1.01]], 0.1)[0].side, "boundary");
+});
+
+test("what an inner tidy returns belongs to the outer one", async () => {
+  const kernel = await start();
+  kernel.tidy(() => {
+    kernel.tidy(() => kernel.sphere(1));
+    return null;
+  });
+  assert.equal(kernel.liveObjects, 0);
+});
+
+test("a kernel stays lost after a trap", async () => {
+  const kernel = await start();
+  const block = kernel.block(1, 1, 1);
+  // An address far outside of the memory, which only a wrong call can give.
+  assert.throws(() => kernel.call("hw_mass", block, 0xfffffff0), { kind: "internal" });
+  assert.throws(() => kernel.block(1, 1, 1), { kind: "internal" });
+  assert.throws(() => block.volume, { kind: "internal" });
+  // Freeing is still allowed, because `finally` and `using` do it.
+  block.free();
+});
+
+test("a worker that cannot start rejects its calls", async () => {
+  const remote = connect(new Worker(new URL("data:text/javascript,import 'nothing-here'")));
+  assert.ok((await within(remote.anything(), 5000)).error);
+  assert.ok((await within(remote.anything(), 5000)).error);
+});
+
+test("a missing module is named", async () => {
+  const answer = new Response("", { status: 404 });
+  await assert.rejects(load(answer), /404/);
 });
