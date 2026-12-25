@@ -127,23 +127,51 @@ pub fn find_root_to(
 ) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
-    for it in 0..80 {
+    // The sign at `b`, kept apart because halving a tiny value can end in zero.
+    let up = fb > 0.0 || fa < 0.0;
+    // Nothing is gained by going on below this.
+    let least = 1e-20 * (b - a).abs() + 1e-300;
+    // How far the next look beyond an end goes.
+    let mut leap = 1.0;
+    // Every fourth step halves the interval at least, so it always gets there.
+    for it in 0..300 {
         let w = b - a;
-        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + 1e-300 {
+        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + least {
             break;
         }
         let mut m = if it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
         if !(m > a.min(b) && m < a.max(b)) {
             m = a + 0.5 * w;
         }
-        let fm = g(m);
+        let mut fm = g(m);
         if fm == 0.0 {
             return m;
         }
-        if (fm > 0.0) == (fb > 0.0) {
-            if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                return m;
+        let at_b = (fm > 0.0) == up;
+        let (end, far) = if at_b { (b, a) } else { (a, b) };
+        let close = 2.0 * f64::EPSILON * m.abs() + tol + least;
+        let step = 2.0 * close * leap;
+        if (m - end).abs() <= close && step < (far - m).abs() {
+            // Either the root is here, or the value at this end is so small that the
+            // line between the ends says nothing about the root. A look at the other
+            // side tells, and goes farther each time.
+            let n = m + step.copysign(far - m);
+            let fnext = g(n);
+            if fnext == 0.0 {
+                return n;
             }
+            if (fnext > 0.0) != (fm > 0.0) {
+                if leap == 1.0 {
+                    return if fnext.abs() < fm.abs() { n } else { m };
+                }
+                (a, fa, b, fb) = if at_b { (n, fnext, m, fm) } else { (m, fm, n, fnext) };
+                (leap, side) = (1.0, 0);
+                continue;
+            }
+            (m, fm) = (n, fnext);
+            leap *= 32.0;
+        }
+        if at_b {
             b = m;
             fb = fm;
             if side == 1 {
@@ -151,9 +179,6 @@ pub fn find_root_to(
             }
             side = 1;
         } else {
-            if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                return m;
-            }
             a = m;
             fa = fm;
             if side == -1 {
@@ -375,6 +400,10 @@ fn isolate(
     }
     // After the triangle, `w` holds the right half in order.
     let mid = a + S * (b - a);
+    if w[0] == 0.0 {
+        // Both halves are open at the cut, so neither of them reports this root.
+        emit(mid);
+    }
     isolate(&left, m, a, mid, depth + 1, emit);
     isolate(&w, m, mid, b, depth + 1, emit);
 }
@@ -498,6 +527,16 @@ mod tests {
         assert_eq!(z.len(), 8);
         for (z, r) in z.iter().zip(r) {
             assert!((z.t - r).abs() < 1e-6, "{} {}", z.t, r);
+        }
+    }
+
+    #[test]
+    fn a_root_exactly_on_a_cut_is_found() {
+        // The value at the first cut is zero to the last bit.
+        for sign in [1.0, -1.0] {
+            let mut found = Vec::new();
+            bernstein_roots(&[-0.9742 * sign, 0.5129 * sign, 0.0], &mut |t| found.push(t));
+            assert_eq!(found, [0.4871]);
         }
     }
 

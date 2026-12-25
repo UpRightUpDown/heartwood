@@ -1,5 +1,7 @@
 //! Heartwood, a boundary representation solid modelling kernel.
 
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 pub mod audit;
 pub mod boolean;
 mod bvh;
@@ -11,12 +13,17 @@ pub mod mass;
 pub mod math;
 pub mod mesh;
 mod par;
+pub mod placed;
 pub mod primitives;
 pub mod query;
+pub mod relate;
+pub mod report;
+pub mod save;
 mod simd;
 pub mod sweep;
 pub mod topo;
 
+pub use placed::Placed;
 pub use topo::Body;
 
 /// Points closer than this are the same point. Lengths are in millimetres by

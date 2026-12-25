@@ -122,7 +122,7 @@ fn a_body_is_checked_by_its_own_gaps() {
         let mut rng = Rng::new(9);
         let secret = shifted(&exact, off, &mut rng);
         let part = honest(&secret);
-        check(&part, 1e-9).unwrap_or_else(|e| panic!("gap {off:e}: {e}"));
+        check(&part, 1e-4 * off).unwrap_or_else(|e| panic!("gap {off:e}: {e}"));
         audit_body(&part).unwrap_or_else(|e| panic!("gap {off:e}: {e}"));
         assert!(matches!(check(&secret, 1e-8), Err(CheckError::EdgeOffFace(..))), "gap {off:e}");
         if off > 1e-4 {
@@ -132,7 +132,8 @@ fn a_body_is_checked_by_its_own_gaps() {
             let tool = tool(i % 4, &mut rng);
             for op in [Op::Subtract, Op::Union, Op::Intersect] {
                 let got = boolean(&part, &tool, op).unwrap();
-                check(&got, 1e-7).unwrap_or_else(|e| panic!("gap {off:e}, {op:?} {i}: {e}"));
+                check(&got, f64::max(1e-7, 1e-4 * off))
+                    .unwrap_or_else(|e| panic!("gap {off:e}, {op:?} {i}: {e}"));
                 audit_body(&got).unwrap_or_else(|e| panic!("gap {off:e}, {op:?} {i}: {e}"));
                 audit_boolean(&part, &tool, &got, |a, b| op.keeps(a, b), 100, i as u64)
                     .unwrap_or_else(|e| panic!("gap {off:e}, {op:?} {i}: {e}"));

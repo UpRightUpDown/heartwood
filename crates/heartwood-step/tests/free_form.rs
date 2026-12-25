@@ -9,10 +9,11 @@ use heartwood::audit::audit_body;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::mass;
-use heartwood::math::Vec3;
+use heartwood::math::{Transform, Vec3};
 use heartwood::math::vec::vec3;
+use heartwood::primitives::block_between;
 use heartwood::sweep::extrude_surface;
-use heartwood::topo::check;
+use heartwood::topo::{Face, Fin, check};
 use heartwood_step::{ErrorKind, Import, WriteOptions, read, write};
 
 fn save(name: &str, b: &Body) -> Vec<u8> {
@@ -58,7 +59,7 @@ fn back(name: &str, a: &Body) -> Body {
     assert_eq!(count(a), count(&b), "{name}");
     // The reader leaves out what the checker of the kernel would measure again.
     check(&b, 1e-6).unwrap_or_else(|e| panic!("{name}: {e}"));
-    b
+    b.body().clone()
 }
 
 /// The same, and compares the solids too.
@@ -319,12 +320,16 @@ fn rational_surfaces_in_every_form() {
 
 /// Moves the second control point of the first spline edge of a slab up.
 fn with_edge_off(by: f64) -> Vec<u8> {
-    let file = save("slab", &slab(1, Vec3::ZERO));
-    let text = std::str::from_utf8(&file).unwrap();
+    with_curve_off(&save("slab", &slab(1, Vec3::ZERO)), 0, by)
+}
+
+fn with_curve_off(file: &[u8], number: usize, by: f64) -> Vec<u8> {
+    let text = std::str::from_utf8(file).unwrap();
     let mut new = String::new();
-    let mut first = true;
-    let file = edit(&file, "B_SPLINE_CURVE_WITH_KNOTS", |x| {
-        if !std::mem::replace(&mut first, false) {
+    let mut n = 0;
+    let file = edit(file, "B_SPLINE_CURVE_WITH_KNOTS", |x| {
+        n += 1;
+        if n != number + 1 {
             return format!("B_SPLINE_CURVE_WITH_KNOTS({x})");
         }
         let id = x.split(',').nth(3).unwrap();
@@ -355,6 +360,35 @@ fn edges_that_are_a_little_off_are_worked_out_anew() {
         assert!((mass(b).volume / a - 1.0).abs() < 1e-8);
         check(b, 1e-9).unwrap();
     }
+}
+
+/// Where two faces touch, there is no crossing that could say where the edge
+/// belongs, so it stays where the file has it.
+#[test]
+fn a_solid_that_is_less_exact_than_the_check_says_so() {
+    let file = save("quilt", &quilt(2));
+    let mut seen = 0;
+    for number in 0..12 {
+        let import = read(&with_curve_off(&file, number, 3e-5)).unwrap();
+        let off = import.tolerances[0];
+        assert_eq!(import.warnings.len(), (off > 1e-6) as usize, "{:?}", import.warnings);
+        if off > 1e-6 {
+            if let (0, Ok(dir)) = (seen, std::env::var("HEARTWOOD_SAMPLES")) {
+                std::fs::write(format!("{dir}/loose.step"), with_curve_off(&file, number, 3e-5))
+                    .unwrap();
+            }
+            seen += 1;
+            assert!(off < 3e-5);
+            // The edge says so itself, and is judged by that.
+            assert_eq!(import.bodies[0].gap(), off);
+            check(&import.bodies[0], 1e-9).unwrap();
+            let m = &import.warnings[0].message;
+            let (start, end) = ("an edge of this solid is up to ", " mm away from its faces");
+            let told: f64 = m.strip_prefix(start).unwrap().split_once(end).unwrap().0.parse().unwrap();
+            assert!((off..1.2 * off).contains(&told), "{m}");
+        }
+    }
+    assert!(seen > 0);
 }
 
 #[test]
@@ -395,4 +429,56 @@ fn offsets_of_free_form_surfaces_are_refused() {
     let w = &import.warnings[0];
     assert_eq!(w.kind, ErrorKind::Unsupported);
     assert!(w.message.contains("free-form"), "{}", w.message);
+}
+
+#[test]
+fn faces_on_one_surface_share_it_in_the_file_and_in_the_body() {
+    // Grooves across the top of a slab leave many faces on one surface.
+    let mut b = slab(3, Vec3::ZERO);
+    for i in 0..9 {
+        let x = 3.0 + 4.0 * i as f64;
+        let groove = block_between(vec3(x, -1.0, 2.0), vec3(x + 1.0, 41.0, 30.0));
+        b = heartwood::boolean::subtract(&b, &groove).unwrap();
+    }
+    let shared = |b: &Body| {
+        let all = b.faces().filter_map(|f| f.1.surface.free());
+        let all: Vec<*const _> = all.map(|s| s as *const _).collect();
+        let mut own = all.clone();
+        own.sort();
+        own.dedup();
+        (all.len(), own.len())
+    };
+    let (faces, surfaces) = shared(&b);
+    assert!(faces >= 10 && surfaces < 7, "{faces} {surfaces}");
+    // A moved copy has a surface of its own for each face.
+    let moved = b.transformed(&Transform::translate(vec3(1.0, 2.0, 3.0)));
+    for b in [&b, &moved] {
+        let file = save("grooves", b);
+        let text = String::from_utf8_lossy(&file);
+        assert_eq!(text.matches("B_SPLINE_SURFACE_WITH_KNOTS(").count(), surfaces);
+        let import = read(&file).unwrap();
+        assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        assert_eq!(shared(&import.bodies[0]), (faces, surfaces));
+        let (v, w) = (mass(b).volume, mass(&import.bodies[0]).volume);
+        assert!((v - w).abs() < 1e-6 * v, "{v} {w}");
+    }
+}
+
+/// A normal that contradicts the loops leaves the face without an end somewhere. On a
+/// closed surface the other side of the loops is a face as well.
+#[test]
+fn a_face_is_bounded_by_its_loops_on_one_side_only() {
+    let mut bodies: Vec<(&str, Body)> = common::all().into_iter().map(|(n, b, _)| (n, b)).collect();
+    bodies.extend(parts());
+    bodies.extend(nurbs_parts());
+    for (name, b) in bodies {
+        for (id, f) in b.faces() {
+            assert!(b.chart(id).bounded(), "{name}: face {} is right", id.0);
+            let mut turned = b.clone();
+            let loops: Vec<Vec<Fin>> = f.loops.iter().map(|l| l.iter().copied().collect()).collect();
+            let new = turned.add_face(Face::new(f.surface.clone(), !f.sense, loops));
+            let got = turned.chart(new).bounded();
+            assert_eq!(got, f.surface.is_closed(), "{name}: face {} turned", id.0);
+        }
+    }
 }

@@ -1,6 +1,7 @@
 //! Surfaces. Analytic surfaces carry a true signed distance, which is what the
 //! intersection and boolean code works with.
 
+use super::Mover;
 use super::free::Free;
 use super::nurbs::NurbsSurface;
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
@@ -37,6 +38,14 @@ pub struct SurfaceD2 {
     pub duu: Vec3,
     pub duv: Vec3,
     pub dvv: Vec3,
+}
+
+/// How close to the axis a point at `d` from the origin of a frame has no direction
+/// away from it that would be more than rounding. Any direction square to the axis is
+/// then as good, and one made of rounding need not be square to it.
+#[inline]
+fn on_axis(d: Vec3) -> f64 {
+    1e-16 * d.abs().max_elem()
 }
 
 impl Surface {
@@ -184,17 +193,18 @@ impl Surface {
         match self {
             Surface::Plane(f) => ((p - f.o).dot(f.z), f.z),
             Surface::Cylinder { f, r } => {
-                let q = (p - f.o).reject(f.z);
+                let d = p - f.o;
+                let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 (rho - r, e)
             }
             Surface::Cone { f, r, sin, cos } => {
                 let d = p - f.o;
                 let z = d.dot(f.z);
-                let q = d - f.z * z;
+                let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 ((rho - r) * cos - z * sin, e * *cos - f.z * *sin)
             }
             Surface::Sphere { f, r } => {
@@ -204,10 +214,9 @@ impl Surface {
             }
             Surface::Torus { f, major, minor } => {
                 let d = p - f.o;
-                let z = d.dot(f.z);
-                let q = d - f.z * z;
+                let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 let w = d - e * *major;
                 let n = w.norm();
                 (n - minor, if n > 1e-300 { w / n } else { e })
@@ -360,6 +369,13 @@ impl Surface {
     /// The surface after a transform, and whether its natural normal now
     /// points the other way. Analytic normals always follow the geometry.
     pub fn transformed(&self, t: &Transform) -> (Surface, bool) {
+        self.moved(&mut Mover::new(t))
+    }
+
+    /// The same, sharing free-form surfaces with everything else that goes
+    /// through this mover.
+    pub(crate) fn moved(&self, m: &mut Mover) -> (Surface, bool) {
+        let t = m.t;
         let fr = |f: &Frame| {
             let (x, z) = (t.dir(f.x), t.dir(f.z));
             Frame { o: t.point(f.o), x, y: z.cross(x), z }
@@ -376,7 +392,8 @@ impl Surface {
                 Surface::Torus { f: fr(f), major: major * s, minor: minor * s }
             }
             Surface::Nurbs(s) => {
-                return (Surface::Nurbs(Arc::new(s.transformed(t))), t.is_mirror());
+                let new = m.free.find(s).unwrap_or_else(|| m.free.keep(s, s.transformed(t)));
+                return (Surface::Nurbs(new), t.is_mirror());
             }
         };
         (out, false)
@@ -401,9 +418,13 @@ impl Surface {
                 if d.abs() < 0.9 {
                     return None;
                 }
+                // How far a point of the first plane is from the second one changes
+                // along one direction only, in which the region can be narrow.
                 let q = c - f.z * (c - f.o).dot(f.z);
                 let off = (q - g.o).dot(g.z).abs();
-                (off + f.z.cross(g.z).norm() * reach <= tol).then_some(d > 0.0)
+                let (way, half) = (g.z - f.z * d, region.size() * 0.5);
+                let more = (0..3).map(|i| way[i].abs() * half[i]).sum::<f64>();
+                (off + more <= tol).then_some(d > 0.0)
             }
             (Surface::Cylinder { f, r }, Surface::Cylinder { f: g, r: q }) => {
                 ((r - q).abs() + axis_off(f, g) <= tol).then_some(true)
@@ -551,6 +572,30 @@ mod tests {
                 assert!((s.dist(d.p + n * 0.25) - 0.25).abs() < 1e-12, "{s:?}");
                 assert!((s.normal(d.p) - n).norm() < 1e-12);
                 assert!(s.implicit(d.p).abs() < 1e-12);
+            }
+        }
+    }
+
+    /// Next to the axis only rounding tells one side from another. Whatever side is
+    /// taken, the normal and the closest point have to be right.
+    #[test]
+    fn points_on_the_axis_have_a_normal_and_a_closest_point() {
+        for s in samples() {
+            let f = s.frame();
+            for k in 1..200 {
+                let p = f.o + f.z * (0.137 * k as f64);
+                let (d, n) = s.near(p);
+                let h = (p - f.o).dot(f.z);
+                let want = match &s {
+                    Surface::Plane(_) => h,
+                    Surface::Cylinder { r, .. } => -r,
+                    Surface::Cone { r, sin, cos, .. } => -r * cos - h * sin,
+                    Surface::Sphere { r, .. } => h - r,
+                    Surface::Torus { major, minor, .. } => (major * major + h * h).sqrt() - minor,
+                    Surface::Nurbs(_) => unreachable!(),
+                };
+                assert!((d - want).abs() < 1e-13 && (n.norm() - 1.0).abs() < 1e-14, "{s:?} {d}");
+                assert!(s.dist(p - n * d).abs() < 1e-12, "{s:?} at {h}");
             }
         }
     }

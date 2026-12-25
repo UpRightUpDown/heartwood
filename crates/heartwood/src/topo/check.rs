@@ -27,6 +27,8 @@ pub enum CheckError {
     StrayUse(EdgeId),
     /// No edge ends at this vertex.
     LooseVertex(VertId),
+    /// A vertex stands for a ball of this radius, which is far too large.
+    WideVertex(VertId, f64),
 }
 
 impl fmt::Display for CheckError {
@@ -42,13 +44,17 @@ impl fmt::Display for CheckError {
             Unbounded(x) => write!(f, "face {} has no boundary, and its surface has no end", x.0),
             StrayUse(e) => write!(f, "edge {} and the faces beside it do not refer to each other", e.0),
             LooseVertex(v) => write!(f, "no edge ends at vertex {}", v.0),
+            WideVertex(v, r) => {
+                write!(f, "the edges at vertex {} only meet to within {r:.1e}", v.0)
+            }
         }
     }
 }
 impl std::error::Error for CheckError {}
 
 /// Checks topology and geometry. Gaps up to `tol` are accepted, on top of what an
-/// edge or a vertex says about its own.
+/// edge or a vertex says about its own. For a vertex that can be up to 100,000 times
+/// `tol`, which is as much as parts from other programs need.
 pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
     // Every use of an edge has to be found in its face. When every fin is one
     // of the uses, and none comes twice, it is enough to count them.
@@ -91,6 +97,9 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
     }
     if let Some((v, _)) = b.vertices().find(|(id, v)| v.ends == 0 || ends.get(id) != Some(&v.ends)) {
         return Err(CheckError::LooseVertex(v));
+    }
+    if let Some((id, v)) = b.vertices().find(|(_, v)| !(v.tol <= 1.001e5 * tol)) {
+        return Err(CheckError::WideVertex(id, v.tol));
     }
     let faces: Vec<(FaceId, &Face)> = b.faces().collect();
     par::map(&faces, 3_000, |&(id, f)| check_face(b, id, f, tol)).into_iter().collect()

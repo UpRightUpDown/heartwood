@@ -1,5 +1,6 @@
 //! Curves.
 
+use super::Mover;
 use super::nurbs::NurbsCurve;
 use super::section::SectionCurve;
 use crate::math::poly::{self, Params};
@@ -184,6 +185,13 @@ impl Curve {
     }
 
     pub fn transformed(&self, tr: &Transform) -> Curve {
+        self.moved(&mut Mover::new(tr))
+    }
+
+    /// The same, sharing free-form surfaces with everything else that goes
+    /// through this mover.
+    pub(crate) fn moved(&self, m: &mut Mover) -> Curve {
+        let tr = m.t;
         // The frame of a mirrored conic turns over, which keeps the parameter.
         let fr = |f: &Frame| {
             let (x, y) = (tr.dir(f.x), tr.dir(f.y));
@@ -196,8 +204,15 @@ impl Curve {
             Curve::Ellipse { f, a, b } => Curve::Ellipse { f: fr(f), a: a * s, b: b * s },
             Curve::Parabola { f, focal } => Curve::Parabola { f: fr(f), focal: focal * s },
             Curve::Hyperbola { f, a, b } => Curve::Hyperbola { f: fr(f), a: a * s, b: b * s },
-            Curve::Section(c) => Curve::Section(Arc::new(c.transformed(tr))),
-            Curve::Nurbs(c) => Curve::Nurbs(Arc::new(c.transformed(tr))),
+            Curve::Section(c) => {
+                Curve::Section(m.sections.find(c).unwrap_or_else(|| {
+                    let new = c.moved(m);
+                    m.sections.keep(c, new)
+                }))
+            },
+            Curve::Nurbs(c) => {
+                Curve::Nurbs(m.curves.find(c).unwrap_or_else(|| m.curves.keep(c, c.transformed(tr))))
+            },
         }
     }
 

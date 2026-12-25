@@ -2,7 +2,7 @@ use super::chart::{Chart, Loc, LoopChart, work_surface};
 use super::region::{Places, Spot};
 use super::store::Store;
 use crate::cells::Cells;
-use crate::geom::{Curve, Surface};
+use crate::geom::{Curve, Mover, Surface};
 use crate::mass::{Kept, Mass};
 use crate::math::{Aabb, Point, Transform, Vec3};
 use smallvec::SmallVec;
@@ -93,6 +93,13 @@ impl Loop {
     ) -> Loop {
         let chart = chart.map_or_else(OnceLock::new, OnceLock::from);
         Loop::with_cell(v.into_iter().collect(), chart)
+    }
+    /// Where the memory is that versions of this loop share.
+    pub(crate) fn address(&self) -> Option<*const ()> {
+        match &self.0 {
+            Fins::One(..) => None,
+            Fins::Many(d) => Some(Arc::as_ptr(d).cast()),
+        }
     }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         match (&self.0, &o.0) {
@@ -566,6 +573,24 @@ impl Body {
     pub(crate) fn swap_face(&mut self, f: FaceId, face: Arc<Face>) {
         *self.faces.get_mut(f.0).expect("no such face") = face;
     }
+    /// Lets the faces at these edges forget what they worked out from them, after the
+    /// edges were widened.
+    pub(crate) fn forget_layout(&mut self, edges: &[EdgeId]) {
+        let uses = edges.iter().flat_map(|&e| &self.edge(e).uses);
+        let mut faces: Vec<FaceId> = uses.map(|u| u.face).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        for f in faces {
+            let old = self.face(f);
+            let loops = old.loops.iter().map(|l| {
+                let changed = l.iter().any(|x| edges.contains(&x.edge));
+                if changed { Loop::from(&l[..]) } else { l.clone() }
+            });
+            let new = Face::with_loops(old.surface.clone(), old.sense, loops).with_tag(old.tag);
+            self.swap_face(f, Arc::new(new));
+            self.index.note_grown(f);
+        }
+    }
     /// Returns whether there is such an edge.
     #[must_use]
     pub(crate) fn add_use(&mut self, fin: Fin, f: FaceId) -> bool {
@@ -639,7 +664,9 @@ impl Body {
                 return b.union(s.bbox_of(u, v));
             }
             face.surface.extreme_points(|p| {
-                if !b.contains(p) && self.chart(f).contains(p) {
+                // A box that is too large costs a little time, and one that is too
+                // small hides a contact.
+                if !b.contains(p) && self.chart(f).may_contain(p) {
                     b.add(p);
                 }
             });
@@ -779,37 +806,33 @@ impl Body {
         out
     }
 
-    /// A copy moved by `t`.
+    /// A copy moved by `t`. Faces, edges and vertices keep their numbers.
     pub fn transformed(&self, t: &Transform) -> Body {
-        let mut out = Body::new();
-        let mut vmap = vec![VertId::NONE; self.verts.capacity()];
-        for (id, v) in self.vertices() {
-            vmap[id.0 as usize] = out.add_vertex_tol(t.point(v.p), v.tol * t.scale);
-        }
-        let mut emap = vec![EdgeId::NONE; self.edges.capacity()];
-        for (id, e) in self.edges() {
+        let (mirror, mut m) = (t.is_mirror(), Mover::new(t));
+        let verts = self.verts.map(|v| Vertex { p: t.point(v.p), tol: v.tol * t.scale, ..*v });
+        let edges = self.edges.map(|e| {
             let k = e.geom.curve.param_scale(t.scale);
-            let g = EdgeGeom::new(e.geom.curve.transformed(t), e.geom.t0 * k, e.geom.t1 * k)
+            let g = EdgeGeom::new(e.geom.curve.moved(&mut m), e.geom.t0 * k, e.geom.t1 * k)
                 .with_gap(e.geom.gap * t.scale);
-            let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0 as usize] });
-            emap[id.0 as usize] = out.add_edge(Arc::new(g), v);
-        }
-        let mirror = t.is_mirror();
-        for (_, f) in self.faces() {
-            let (s, flip) = f.surface.transformed(t);
+            let uses = e.uses.iter().map(|u| EdgeUse { fwd: u.fwd != mirror, ..*u }).collect();
+            Edge { geom: Arc::new(g), v: e.v, uses }
+        });
+        let faces = self.faces.map(|f| {
+            let (s, flip) = f.surface.moved(&mut m);
             let loops = f.loops.iter().map(|l| {
-                let mut l: Vec<Fin> = l
-                    .iter()
-                    .map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd != mirror })
-                    .collect();
+                let mut l: SmallVec<[Fin; 4]> =
+                    l.iter().map(|x| Fin { fwd: x.fwd != mirror, ..*x }).collect();
                 if mirror {
                     l.reverse();
                 }
-                l
+                Loop::with_cell(l, OnceLock::new())
             });
-            out.add_face(Face::new(s, f.sense != flip, loops).with_tag(f.tag));
-        }
-        out
+            Arc::new(Face::with_loops(s, f.sense != flip, loops).with_tag(f.tag))
+        });
+        // What was within the tolerance may be more than that now.
+        let wide = |v: &Vertex| if t.scale > 1.0 && v.tol > crate::TOL { v.tol } else { 0.0 };
+        let loose = verts.iter().map(|(_, v)| wide(v)).fold(self.loose * t.scale, f64::max);
+        Body { faces, edges, verts, index: Default::default(), loose }
     }
 
     /// The faces of `other` added as further lumps, without looking at how the

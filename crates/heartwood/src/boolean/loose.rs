@@ -303,7 +303,7 @@ impl Arrangement<'_> {
     /// the gap, and where the surfaces touch at `p` it is twice what the slope at
     /// `q` alone would give.
     #[cold]
-    pub fn stray(&self, s: &Surface, o: &Surface, p: Point, q: Point) -> f64 {
+    pub fn drift(&self, s: &Surface, o: &Surface, p: Point, q: Point) -> f64 {
         let slope = |p: Point| s.normal(p).cross(o.normal(p)).norm();
         let off = s.dist(p).abs() + o.dist(p).abs();
         1.5 * off * 2.0 / (slope(p) + slope(q)).max(1e-6)
@@ -322,17 +322,21 @@ impl Arrangement<'_> {
     ) -> bool {
         [0.25, 0.5, 0.75].into_iter().map(curve).all(|q| {
             let d = node.p.dist(q);
-            d <= node.tol || d <= self.stray(s, o, node.p, q)
+            d <= node.tol || d <= self.drift(s, o, node.p, q)
         })
     }
 }
 
 /// Whether every edge of `f` lies on the surface of `g`, as far as it says how
-/// close it is to its own faces.
+/// close it is to its own faces. The edges of a curved face do not show how it
+/// runs between them, so there the surfaces have to be as close as that all over it.
 #[cold]
 pub fn lies(b: &Body, f: &AFace, g: &AFace, tol: f64) -> bool {
-    let near = |e: &EdgeGeom| e.off(&g.face.surface) <= tol + e.gap;
-    f.face.fins().all(|fin| near(&b.edge(fin.edge).geom))
+    let (own, s) = (&f.face.surface, &g.face.surface);
+    let edges = || f.face.fins().map(|fin| &b.edge(fin.edge).geom);
+    let gap = edges().map(|e| e.gap).fold(0.0, f64::max);
+    edges().all(|e| e.off(s) <= tol + e.gap)
+        && (own.is_plane() || own.coincides(s, &f.bbox, tol + gap).is_some())
 }
 
 /// The same edge with a gap that takes in `miss`. `None` if the edge has room for

@@ -17,7 +17,7 @@ mod steps;
 pub mod triangulate;
 
 use crate::geom::{Curve, Surface};
-use crate::math::{Point, Vec3, sin_cos};
+use crate::math::{Point, Vec3, powi, sin_cos};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId};
 use bend::{Shape, shape};
 use face::{Part, Shared, Work, mesh_face};
@@ -445,13 +445,14 @@ fn sample_edges(
                 body.get_face(u.face)
                     .is_some_and(|f| doubly_curved(f, shapes.get(u.face.0 as usize)))
             });
-            let level = finer.get(id.0 as usize).map_or(0, |&k| k as i32);
-            let fine = 0.125f64.powi(level);
+            let level = finer.get(id.0 as usize).map_or(0, |&k| k as u32);
+            let fine = powi(0.125, level);
             let chord = if round { 0.5 * chord } else { chord } * fine;
             let angle = angle * fine.sqrt();
-            // A face may twist along an edge that is straight.
+            // A face may twist along an edge that is straight, and a loop of two
+            // edges needs more than two points to have a left and a right side.
             let least = if level > 0 && round {
-                3f64.powi(level) / (g.t1 - g.t0)
+                powi(3.0, level) / (g.t1 - g.t0)
             } else {
                 0.0
             };
@@ -463,6 +464,7 @@ fn sample_edges(
                 Curve::Circle { f, r } => {
                     let step = crate::geom::curve::arc_step(*r, chord, angle);
                     let n = ((g.t1 - g.t0) / step - 1e-9).ceil().max(1.0) as usize;
+                    let n = n.max((least * (g.t1 - g.t0)).round() as usize);
                     let turns = turns.get(n, g.t0, g.t1);
                     let (o, x, y) = (f.o, f.x * *r, f.y * *r);
                     pos.extend(turns[1 - ring..].iter().map(|&(c, s)| {

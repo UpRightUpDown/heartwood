@@ -456,7 +456,12 @@ impl Tree {
     /// `limit`, the closest first as far as the tree allows. `f` may lower the
     /// limit.
     pub fn near(&self, p: Vec3, limit: &Cell<f64>, f: impl FnMut(u32)) {
-        let near = NearPoint::new(self, p);
+        self.near_box(&Aabb { min: p, max: p }, limit, f);
+    }
+
+    /// The same for the distance from a box.
+    pub fn near_box(&self, b: &Aabb, limit: &Cell<f64>, f: impl FnMut(u32)) {
+        let near = NearBox::new(self, b);
         self.visit_nearest(|q| near.test(q).array(), limit, f);
     }
 }
@@ -600,13 +605,13 @@ impl Overlap {
     }
 }
 
-/// A point against the eight boxes of a node.
-struct NearPoint([(F8, F8); 3]);
+/// Another box, or a point, against the eight boxes of a node.
+struct NearBox([(F8, F8); 3]);
 
-impl NearPoint {
-    fn new(t: &Tree, p: Vec3) -> NearPoint {
-        let q = p - t.o;
-        NearPoint([0, 1, 2].map(|ax| (F8::splat(above(q[ax])), F8::splat(below(q[ax])))))
+impl NearBox {
+    fn new(t: &Tree, b: &Aabb) -> NearBox {
+        let (lo, hi) = (b.min - t.o, b.max - t.o);
+        NearBox([0, 1, 2].map(|ax| (F8::splat(above(hi[ax])), F8::splat(below(lo[ax])))))
     }
     /// Squared distances, rounded down.
     #[inline(always)]
@@ -860,6 +865,29 @@ impl Index {
         });
     }
 
+    /// [`Index::near`] for the distance from a box.
+    pub(crate) fn near_box(
+        &self,
+        body: &Body,
+        b: &Aabb,
+        limit: &Cell<f64>,
+        mut f: impl FnMut(FaceId),
+    ) {
+        let recent = self.gather(body);
+        for t in self.trees(recent) {
+            t.near_box(b, limit, |i| {
+                if self.current(body, i) {
+                    f(FaceId(i))
+                }
+            });
+        }
+        self.loose(body, recent, |id| {
+            if body.face_bbox(id).gap2(b) <= limit.get() {
+                f(id)
+            }
+        });
+    }
+
     /// Faces whose box meets the half line from `o` along `d`.
     pub fn along_ray(&self, body: &Body, o: Vec3, d: Vec3, pad: f64, f: impl FnMut(FaceId)) {
         self.along(body, &Ray::new(o, d, pad), f)
@@ -922,7 +950,7 @@ mod tests {
                 assert!(got.len() <= more);
                 all.push((NearRay::new(&t, &ray), got));
 
-                let near = NearPoint::new(&t, o);
+                let near = NearBox::new(&t, &Aabb { min: o, max: o });
                 let test = |q: &Shelf| near.test(q).array();
                 let limit = Cell::new(f64::INFINITY);
                 let mut best = f64::INFINITY;

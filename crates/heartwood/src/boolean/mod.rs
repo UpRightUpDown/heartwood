@@ -9,11 +9,14 @@
 //! 1. Every contact is measured once. An edge that crosses a face gives one
 //!    node, and everything that passes through the node refers to it by number.
 //!    Later steps never measure the same contact again, so they cannot disagree.
-//! 2. Coincidence is decided for whole surfaces before anything is cut. After
-//!    that, "this edge lies in that face" is a fact, not a measurement.
+//! 2. Coincidence is decided for each pair of faces before anything is cut, over
+//!    the region where both of them are. After that, "this edge lies in that face"
+//!    is a fact, not a measurement. Whether one surface can serve both faces as a
+//!    whole is another question. If not, they count as coincident for the labels,
+//!    and an edge stays between them in the result.
 //! 3. The labels are overdetermined. Each shared edge says what both of its
 //!    neighbours must be. Contradictions reveal numerical mistakes, and the
-//!    operation then repeats with another tolerance or returns an error. It
+//!    operation then repeats with a finer tolerance or returns an error. It
 //!    never returns an open or inconsistent body.
 //!
 //! Cost follows the cut, not the size of the bodies: faces away from the cut
@@ -23,13 +26,15 @@ mod arrange;
 mod inside;
 mod label;
 mod loose;
+pub(crate) mod plane;
 mod sew;
 mod split;
 
-use crate::bvh::Index;
+use crate::bvh::{Bvh, Index};
 use crate::math::Aabb;
 use crate::par::join;
-use crate::topo::{Body, EdgeId, FaceId};
+use crate::topo::{Body, EdgeId, FaceId, check};
+use std::cell::Cell;
 use std::fmt;
 
 pub use inside::point_in_body;
@@ -54,24 +59,52 @@ impl Op {
     }
 }
 
+/// Which of the two bodies of an operation is meant. Where many bodies are united or
+/// cut away, these are the two of the step that failed. Where a body is cut by a
+/// plane, the plane is the second one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Input {
+    First,
+    Second,
+}
+
+impl Input {
+    fn of(side: u8) -> Input {
+        if side == 0 { Input::First } else { Input::Second }
+    }
+
+    fn other(self) -> Input {
+        if self == Input::First { Input::Second } else { Input::First }
+    }
+}
+
+impl fmt::Display for Input {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(if *self == Input::First { "the first body" } else { "the second body" })
+    }
+}
+
 /// Why a boolean was refused. The inputs are unchanged.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BooleanError {
     /// The curves in which two surfaces meet could not be found.
     Surfaces,
     /// The loops of a cut face do not close.
-    Trace(FaceId),
+    Trace(Input, FaceId),
     /// The loops of a cut face do not bound regions.
-    Regions(FaceId),
+    Regions(Input, FaceId),
     /// Two edges disagree about whether a fragment is inside the other body.
-    Labels(FaceId),
+    Labels(Input, FaceId),
     /// No ray gave a clear answer for a part away from the cut.
     Undecided,
     /// The kept fragments do not close up along an edge.
     Open,
-    /// This edge of the first or second body would have to reach so far that it
-    /// touches an edge or a vertex that it does not meet.
-    Crowded(EdgeId),
+    /// This edge would have to reach so far that it touches an edge or a vertex that
+    /// it does not meet.
+    TooWide(Input, EdgeId),
+    /// Corners lie in a row, each within the tolerance of the next but not of all, so
+    /// it is not clear which of them are one.
+    Crowded,
     /// A body reaches farther than [`REACH`](crate::REACH) from the origin.
     TooFar,
 }
@@ -79,21 +112,22 @@ pub enum BooleanError {
 impl fmt::Display for BooleanError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            BooleanError::Trace(id) => {
-                write!(f, "the cut boundary of face {} does not close", id.0)
+            BooleanError::Trace(of, id) => {
+                write!(f, "the cut boundary of face {} of {of} does not close", id.0)
             }
-            BooleanError::Regions(id) => {
-                write!(f, "the cut boundary of face {} bounds no region", id.0)
+            BooleanError::Regions(of, id) => {
+                write!(f, "the cut boundary of face {} of {of} bounds no region", id.0)
             }
-            BooleanError::Labels(id) => {
-                write!(f, "contradictory evidence about face {} of the first or second body", id.0)
+            BooleanError::Labels(of, id) => {
+                write!(f, "contradictory evidence about face {} of {of}", id.0)
             }
-            BooleanError::Crowded(id) => {
-                write!(f, "edge {} of the first or second body would reach another edge or vertex", id.0)
+            BooleanError::TooWide(of, id) => {
+                write!(f, "edge {} of {of} would be so wide that it touches another one", id.0)
             }
             BooleanError::Surfaces => write!(f, "could not work out where two surfaces meet"),
             BooleanError::Undecided => write!(f, "could not tell inside from outside for a part"),
             BooleanError::Open => write!(f, "the result does not close along an edge"),
+            BooleanError::Crowded => write!(f, "corners lie too close together to tell them apart"),
             BooleanError::TooFar => {
                 write!(f, "a body reaches farther than {:e} from the origin", crate::REACH)
             }
@@ -101,6 +135,19 @@ impl fmt::Display for BooleanError {
     }
 }
 impl std::error::Error for BooleanError {}
+
+impl BooleanError {
+    /// The same refusal for the two bodies in the other order.
+    fn swapped(self) -> BooleanError {
+        match self {
+            BooleanError::Trace(of, id) => BooleanError::Trace(of.other(), id),
+            BooleanError::Regions(of, id) => BooleanError::Regions(of.other(), id),
+            BooleanError::Labels(of, id) => BooleanError::Labels(of.other(), id),
+            BooleanError::TooWide(of, id) => BooleanError::TooWide(of.other(), id),
+            e => e,
+        }
+    }
+}
 
 /// Combines two solids.
 ///
@@ -110,18 +157,36 @@ pub fn boolean(a: &Body, b: &Body, op: Op) -> Result<Body, BooleanError> {
     if !near(a) || !near(b) {
         return Err(BooleanError::TooFar);
     }
-    let mut first = None;
+    retry(|tol| attempt(a, b, op, tol), |body| sound(body) || !(sound(a) && sound(b)))
+}
+
+/// Whether a body passes the check at the usual tolerance.
+fn sound(b: &Body) -> bool {
+    check(b, crate::TOL).is_ok()
+}
+
+/// Makes a few attempts at finer and finer tolerances. Except for the first, a result
+/// has to pass the test `good`.
+fn retry<T>(
+    attempt: impl Fn(f64) -> Result<T, BooleanError>,
+    good: impl Fn(&T) -> bool,
+) -> Result<T, BooleanError> {
+    let first = match attempt(crate::TOL) {
+        Ok(x) => return Ok(x),
+        Err(e) => e,
+    };
     // The laws rarely fail. When they do, two features usually differ by about
-    // one tolerance, and another tolerance puts them clearly on one side.
-    for tol in [1.0, 10.0, 0.1, 100.0] {
-        match attempt(a, b, op, crate::TOL * tol) {
-            Ok(body) => return Ok(body),
-            Err(e) => {
-                first.get_or_insert(e);
-            }
+    // one tolerance, and a finer one tells them apart. A coarser one would settle
+    // the doubt too, but it would also drop thin features in other places, and
+    // nothing in the result would show it.
+    for tol in [0.3, 0.1, 0.03, 0.01] {
+        if let Ok(x) = attempt(crate::TOL * tol)
+            && good(&x)
+        {
+            return Ok(x);
         }
     }
-    Err(first.unwrap())
+    Err(first)
 }
 
 pub fn union(a: &Body, b: &Body) -> Result<Body, BooleanError> {
@@ -145,10 +210,17 @@ pub fn attempt(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanErro
     }
     // Build the result on the larger body, so that it shares the most.
     let swap = op != Op::Subtract && b.face_count() > a.face_count();
-    let (a, b) = if swap { (b, a) } else { (a, b) };
+    if swap {
+        return combine(b, a, op, tol).map_err(BooleanError::swapped);
+    }
+    combine(a, b, op, tol)
+}
+
+fn combine(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanError> {
     let arr = arrange::arrange(a, b, tol)?;
     let mut frags = split::split(&arr)?;
-    let keep = label::label(&arr, &mut frags, op)?;
+    let states = label::states(&arr, &mut frags)?;
+    let keep = label::keeps(&frags, &states, op);
     sew::sew(arr, frags, keep, op)
 }
 
@@ -207,16 +279,20 @@ pub fn union_all(bodies: &[Body]) -> Result<Body, BooleanError> {
 
 /// Takes bodies whose boxes do not touch each other.
 fn clear_batch(list: Vec<(Aabb, &Body)>) -> (Vec<&Body>, Vec<(Aabb, &Body)>) {
-    let mut taken: Vec<(Aabb, &Body)> = Vec::new();
-    let mut rest = Vec::new();
-    for x in list {
-        if taken.iter().any(|t| t.0.grow(10.0 * crate::TOL).overlaps(&x.0)) {
-            rest.push(x);
-        } else {
-            taken.push(x);
-        }
+    let tree = Bvh::new(list.iter().enumerate().map(|(i, x)| (x.0, i as u32)).collect());
+    let mut taken = vec![false; list.len()];
+    for (i, x) in list.iter().enumerate() {
+        let near = x.0.grow(10.0 * crate::TOL);
+        let clear = Cell::new(true);
+        tree.visit(
+            |b| clear.get() && b.overlaps(&near),
+            |j| clear.set(clear.get() && !taken[j as usize]),
+        );
+        taken[i] = clear.get();
     }
-    (taken.into_iter().map(|t| t.1).collect(), rest)
+    let mut taken = taken.into_iter();
+    let (batch, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|_| taken.next().unwrap());
+    (batch.into_iter().map(|t| t.1).collect(), rest)
 }
 
 fn gather(list: &[&Body]) -> Body {

@@ -5,13 +5,13 @@ mod common;
 use common::{any_move, parts};
 use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean};
-use heartwood::convert::to_nurbs;
-use heartwood::geom::Curve;
+use heartwood::convert::{to_nurbs, to_nurbs_where};
+use heartwood::geom::{Curve, Surface};
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::intersect::curve_surface;
 use heartwood::mass::mass;
 use heartwood::math::poly::Zeros;
-use heartwood::math::{Frame, Point, Vec3, vec::vec3};
+use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::query::contains;
 use heartwood::sweep::extrude_surface;
@@ -89,6 +89,46 @@ fn points_are_inside_or_outside_alike() {
 fn the_audit_agrees_on_free_form_faces() {
     for (name, a) in parts() {
         audit_body(&to_nurbs(&a).unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+}
+
+/// The free-form surfaces of a body, each counted once for every copy of it.
+fn copies(b: &Body) -> usize {
+    let on_edge = |e: &Curve| match e {
+        Curve::Section(c) => vec![c.a.clone(), c.b.clone()],
+        _ => vec![],
+    };
+    let mut all: Vec<_> = b.faces().map(|f| f.1.surface.clone()).collect();
+    all.extend(b.edges().flat_map(|e| on_edge(&e.1.geom.curve)));
+    let place = |s: &Surface| match s {
+        Surface::Nurbs(s) => Some(std::sync::Arc::as_ptr(s)),
+        _ => None,
+    };
+    all.iter().filter_map(place).collect::<std::collections::HashSet<_>>().len()
+}
+
+#[test]
+fn a_moved_body_keeps_its_numbers_and_shares_its_surfaces() {
+    let mut b = slab(2, Vec3::ZERO);
+    for i in 0..9 {
+        let at = vec3(8.0 + 12.0 * (i % 3) as f64, 8.0 + 12.0 * (i / 3) as f64, -20.0);
+        b = boolean(&b, &cylinder(&Frame::WORLD.at(at), 2.0, 60.0), Op::Subtract).unwrap();
+    }
+    let mut rng = Rng::new(5);
+    let flip = Transform::mirror(Vec3::ZERO, vec3(0.3, 0.2, 1.0).unit());
+    for t in [any_move(&mut rng), flip] {
+        let m = b.transformed(&t);
+        check(&m, 1e-7).unwrap();
+        assert_eq!(copies(&m), copies(&b));
+        assert!((mass(&m).volume - mass(&b).volume).abs() < 1e-8);
+        for (id, f) in b.faces() {
+            let p = b.chart(id).interior_point().unwrap();
+            assert!(m.face(id).surface.dist(t.point(p)).abs() < 1e-10);
+            assert!(m.face(id).normal(t.point(p)).dot(t.dir(f.normal(p))) > 0.999);
+        }
+        for (id, v) in b.vertices() {
+            assert!(m.vertex(id).p.dist(t.point(v.p)) < 1e-12);
+        }
     }
 }
 
@@ -254,6 +294,36 @@ fn hard_pairs_come_out_the_same_with_nurbs() {
                         same_result(p, q, op, &want).unwrap_or_else(|e| panic!("{seed} {x} {op:?} {y}: {e}"));
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The faces below are flush and become one region. A free-form face ends at
+/// the border of its surface, so it cannot carry the whole of it.
+#[test]
+fn a_union_with_flush_faces_reaches_beyond_the_free_form_one() {
+    let a = block_between(Vec3::ZERO, vec3(10.0, 10.0, 5.0));
+    let turned = Transform::rotate(Vec3::ZERO, Vec3::Z, 0.5);
+    for (what, b, volume) in [
+        ("around", block_between(vec3(-2.0, -2.0, 0.0), vec3(12.0, 12.0, 2.0)), 692.0),
+        ("beside", block_between(vec3(5.0, 2.0, 0.0), vec3(15.0, 8.0, 5.0)), 650.0),
+        ("beside and higher", block_between(vec3(5.0, 2.0, 0.0), vec3(15.0, 8.0, 7.0)), 770.0),
+        ("over a corner", block_between(vec3(5.0, 5.0, 0.0), vec3(15.0, 15.0, 7.0)), 1075.0),
+        ("within", block_between(vec3(2.0, 2.0, 0.0), vec3(8.0, 8.0, 7.0)), 572.0),
+        ("touching", block_between(vec3(10.0, 0.0, 0.0), vec3(20.0, 10.0, 5.0)), 1000.0),
+    ] {
+        let below = to_nurbs_where(&a, |f| a.face_bbox(f).max.z < 1.0).unwrap();
+        let (na, nb) = (to_nurbs(&a).unwrap(), to_nurbs(&b).unwrap());
+        for (how, p, q) in
+            [("both", &na, &nb), ("first", &na, &b), ("second", &a, &nb), ("swapped", &b, &na), ("below", &below, &b)]
+        {
+            for (p, q) in [(p.clone(), q.clone()), (p.transformed(&turned), q.transformed(&turned))] {
+                let r = boolean(&p, &q, Op::Union).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
+                check(&r, 1e-6).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
+                audit_body(&r).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
+                let v = mass(&r).volume;
+                assert!((v - volume).abs() < 1e-6, "{what}, {how}: {v}");
             }
         }
     }

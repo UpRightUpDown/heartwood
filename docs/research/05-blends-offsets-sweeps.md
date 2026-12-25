@@ -2,6 +2,8 @@
 
 Research note, December 2026. It covers the operations beyond booleans, at a level meant to be coded from.
 
+The theory of this area is in [note 12](12-theory-offsets.md), and that of the fits along a path in [note 11](11-theory-splines.md). Where this note was wrong, it has been corrected from them.
+
 What was read. The Parasolid v12 functional description, the OCCT modelling guide, two open Rust blend designs ([solidcore](https://github.com/tangency-labs/solidcore/blob/main/docs/generic-blend.md) and [ogeom ADR 0001](https://github.com/gilbertorconde/ogeom-rs/blob/main/docs/adr/0001-blend-architecture.md)), the patents and the frame paper were read directly. No free full text turned up for [Vida, Martin and Várady](https://eprints.sztaki.hu/682/), Braid's "Non-local blending of boundary models", [Várady and Hoffmann](https://eprints.sztaki.hu/1756/), Choi and Ju, or Stroud's book. What this note says about them comes from abstracts and from papers that cite them. Searches for 2024 to 2026 papers found work on recognising fillets, but no new way to build them.
 
 Formulas marked (checked) were tested numerically on random inputs for this note and held to rounding. Formulas without a source or that mark are derived here and still need a test.
@@ -71,7 +73,7 @@ The first case with `R = r` is the sphere. This one rule covers box corners, L-b
 
 **Chamfer corners.** On each face, intersect the two setback lines to get one point per face. Three points always lie in a plane, so a three-edge corner is a flat triangle. With four or more points, use a plane if they are coplanar, otherwise a patch.
 
-Order matters in general. Rounding convex edges is a morphological opening and filleting concave edges is a closing ([Rossignac and Requicha](https://faculty.cc.gatech.edu/~jarek/papers/Offsets.pdf)), and the two do not commute. Fix the order by convexity, never by selection order.
+Order matters in general. Morphological opening rounds what is convex and closing fills what is concave ([Rossignac and Requicha](https://faculty.cc.gatech.edu/~jarek/papers/Offsets.pdf)), and the two do not commute. A round of chosen edges is not the opening. It lies between the opening and the body, under conditions that [note 12](12-theory-offsets.md) states. For one radius and one convexity the order does not matter. For several radii, or at a corner that bends both ways, it does. Fix the order by a rule on size and convexity, never by selection order.
 
 ## 2. General rolling ball
 
@@ -110,7 +112,7 @@ Where the last face is tangent to a contact curve, marching into the end point f
 ### Validity
 
 1. No fold: `1 - σ r κ > 0` for both principal curvatures of each face at its contact, with `κ` signed so that a face curving towards the ball is positive.
-2. No self-overlap along the spine: `1 - r κ_s (e · N) > 0` for every direction `e` in the used arc. `κ_s` and `N` are the spine's curvature and normal.
+2. No self-overlap along the spine: `1 - r κ_s (e · N) > 0` for every direction `e` in the used arc. `κ_s` and `N` are the spine's curvature and normal. This expression is affine in the section plane. So it is enough that it is positive at three points: both contacts, and the point where the tangents at the contacts meet. On a whole piece these are three functions of one variable, and Bernstein bounds decide their signs without samples.
 3. For a radius law, the envelope exists only where `|r'| < |m'|`.
 4. No other face enters the ball between its contacts. Use a tree query with the swept boxes.
 
@@ -131,7 +133,7 @@ For G2, blend two curves lying on the faces, following Hartmann as described by 
 
 ### Approximating the canal with a bound
 
-Keep the section exact across and fit only along the spine. In homogeneous coordinates the surface is three rows, `Q_i(u) = (w_i (P_i - c0), w_i)`, with `c0` the centre of the current span. Fit each row with cubic Hermite pieces from exact station derivatives. For span length `h`, each row error satisfies `|δ| <= h⁴/384 · max|Q_i''''|`. The Bernstein weights are a convex combination, so the surface error is bounded by
+Keep the section exact across and fit only along the spine. In homogeneous coordinates the surface is three rows, `Q_i(u) = (w_i (P_i - c0), w_i)`, with `c0` the centre of the current span. Fit each row with pieces of degree 7: position and first derivative at both ends and four inner points. For a full turn of a ball of radius 2 between crossed cylinders of radius 20 and 8, at a tolerance of 1e-7, this needs about 10 pieces where cubic Hermite pieces need 151. Fewer pieces also make a later cut through the face faster ([note 11](11-theory-splines.md)). The bound below is the one for cubic Hermite pieces. Note 11 has the one for degree 7, and the rest of this section holds for both. For span length `h`, each cubic row error satisfies `|δ| <= h⁴/384 · max|Q_i''''|`. The Bernstein weights are a convex combination, so the surface error is bounded by
 
 `ε <= (max_i |δP_i| + D · max_i |δw_i|) / min_i w̃_i`
 
@@ -229,11 +231,13 @@ For planar bodies with per-face distances `δ_i`, a vertex moves at velocity `w`
 
 `t* = -L / (e · (w_b - w_a))`, when `t* > 0`
 
-Take the smallest `t*` and change the topology there, as in a straight skeleton. For curved bodies, find sign changes of signed edge length, and vanishing radii of offset cylinders, tori and blends. [Zou and Feng](https://arxiv.org/abs/1906.08455) use the same idea for direct edits of quadric models: infer which event must have happened, solve for its parameter, then fix the model at that value.
+Take the smallest `t*` and change the topology there, as in a straight skeleton. For curved bodies, find vanishing radii of offset cylinders, tori and blends, and the values where an edge has the length zero. A change of sign between start and end is not enough, because the length of an edge beside an arc can fall below zero and come back. For walls over lines and arcs an edge vanishes at no more than two values, the roots of one quadratic ([note 12](12-theory-offsets.md)). [Zou and Feng](https://arxiv.org/abs/1906.08455) use the same idea for direct edits of quadric models: infer which event must have happened, solve for its parameter, then fix the model at that value.
 
-Collapse tests are local. Two distant walls can still pass through each other, so a face against face check is always needed. A cheap first filter is `2 max|d|` against the box tree distance between non-adjacent faces.
+Collapse tests are local. Two distant walls can still pass through each other, so a face against face check is always needed. A cheap first filter compares the box tree distance between non-adjacent faces with the sum of the ways that both can go. That sum is `2 max|d|` only where all corners in the direction of the move are cut off or rounded. With sharp corners, a corner at a concave edge moves by `|d| / sin(θ/2)`, where `θ` is the angle of the empty space at the edge. A web of 3 under a groove of 60 degrees falls apart at `d = 1`, not at 1.5.
 
 ### Shell and thicken
+
+An offset has two meanings. The true one is the set of points at a distance of at least `t` from the outside. The sharp one moves every face by `t` and lets neighbours meet again. They differ behind concave edges, where the sharp wall is thicker, and they fall apart at different values of `t`. Heartwood builds the sharp one, which is never thinner than asked ([note 12](12-theory-offsets.md)).
 
 With thickness `t` inward and open faces `O`:
 
@@ -293,9 +297,9 @@ On a closed path the frame returns turned by an angle `Φ`. Spread `-Φ s/L` alo
 
 Choose the exact case first: a line path gives an extrusion, a circular arc a revolution, and fixed orientation a sum surface, which is rational if both curves are. A circle swept along any path is a constant radius canal and uses section 2. Everything else is fitted.
 
-With a rotation minimising frame, `S_v = |X'| (1 - κ (q·N)) t`, where `q = R C(u)` and `N` is the path's principal normal. So the sweep is locally valid exactly when `κ(v) · max_u(q·N) < 1`. Test it from the profile's support function before building anything, and return the station and the largest allowed scale. Global self-intersection needs a face pair check. Sweeping a whole solid is an envelope problem, treated by [Adsul, Machchhar and Sohoni](https://arxiv.org/abs/1404.0119).
+With a rotation minimising frame, `S_v = |X'| (1 - κ (q·N)) t`, where `q = R C(u)` and `N` is the path's principal normal. So the sweep is locally valid exactly when `κ(v) · max_u(q·N) < 1`. Test it from the profile's support function before building anything, and return the station and the largest allowed scale. Global self-intersection needs a face pair check. For a round profile one formula gives the largest radius that works, with bends, other strands and ends included ([note 12](12-theory-offsets.md)). Sweeping a whole solid is an envelope problem, treated by [Adsul, Machchhar and Sohoni](https://arxiv.org/abs/1404.0119).
 
-Fit along the path with the same row method as the canal. Each profile control point traces a curve `X + R C_i`, the profile weights stay constant along `v`, and the row bound of section 2 applies with `δw = 0`. So the fit along the path is polynomial and the profile stays rational. Do not convert circles in a profile to polynomials.
+Fit along the path with the same rows of degree 7 as the canal. No volume can show a wrong frame, so test the place of the last section. Each profile control point traces a curve `X + R C_i`, the profile weights stay constant along `v`, and the row bound of section 2 applies with `δw = 0`. So the fit along the path is polynomial and the profile stays rational. Do not convert circles in a profile to polynomials.
 
 ### Guide rails
 
@@ -342,7 +346,7 @@ The Dassault patent is closest to the design here. The splice does not split the
 4. **Write the splice with stable keys**, all chains read from the original body. Start with planar chamfers, which need only 3×3 solves, then cylinders with sphere corners.
 5. **Add the torus corner rule** (`R - r`, `R + r`) and elliptical mitres.
 6. **Add overflow** in Parasolid's order: smooth, cliff, notch. Make the choice an option.
-7. **Add the traced canal**: 4×4 station Newton, events solved as their own systems, exact rational sections, Hermite rows with a stored bound, and the face kept as its definition.
+7. **Add the traced canal**: 4×4 station Newton, events solved as their own systems, exact rational sections, rows of degree 7 with a stored bound, and the face kept as its definition.
 8. **Return a reason and a size with every refusal**: event kind, entity, and the largest value that fits.
 9. **Add collapse events to `retarget`**, then shell with vanishing rounds, tangent pierce faces and the boolean fallback for global collisions.
 10. **Add sweeps**: exact cases, double reflection frames, the `κ (q·N) < 1` test, mitres and one rail. Then lofts with shared knots and start vertex matching.
@@ -359,4 +363,4 @@ Keep one set of tests across all of this. Every request must give the same solid
 4. **Run both methods in tests.** Splice and boolean are independent enough that comparing volume and face counts on random parts would find errors in each.
 5. **Use float stations with an interval check afterwards.** Trace in plain doubles, then prove each span has one root with a Krawczyk test. Refine only spans that fail.
 6. **Choose the corner by fairness.** Where both a sequential rolling corner and a setback patch are valid, build both and compare bending energy, then show the other as an option.
-7. **Shell by distance bound first.** Before offsetting, compute a lower bound on local wall thickness from the face tree. If it exceeds `2t` everywhere, distant faces cannot collide, so the direct solve needs only the local collapse tests.
+7. **Shell by distance bound first.** Before offsetting, compute a lower bound on local wall thickness from the face tree. If it exceeds the sum of the ways that faces and corners go, distant faces cannot collide, so the direct solve needs only the local collapse tests. The sum is `2t` for a true offset. For a sharp one, a corner at a concave edge goes `t / sin(θ/2)`.

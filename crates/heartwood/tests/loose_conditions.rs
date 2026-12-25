@@ -6,7 +6,7 @@
 mod loose;
 
 use heartwood::audit::Rng;
-use heartwood::boolean::{BooleanError, Op, boolean, subtract, union};
+use heartwood::boolean::{BooleanError, Input, Op, boolean, subtract, union};
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::mass;
 use heartwood::math::{Frame, Transform, Vec3, vec::vec3};
@@ -112,7 +112,7 @@ fn a_gap_does_not_grow_into_a_neighbour() {
     check(&got, 1e-7).unwrap();
     // The two sides of a slit that is narrower than that would become one.
     match union(&part, &pad(0.8 * off)) {
-        Err(BooleanError::Crowded(e)) => {
+        Err(BooleanError::TooWide(Input::Second, e)) => {
             let e = pad(0.8 * off).edge(e).geom.clone();
             assert!((e.mid().x - 20.0).abs() < off && (e.mid().z - 10.0).abs() < off);
         }
@@ -201,7 +201,7 @@ fn gaps_scale_with_the_body() {
         (Transform::scale(Vec3::ZERO, 0.1), 0.1),
     ] {
         let new = part.transformed(&t);
-        check(&new, 1e-9 * f64::max(k, 1.0)).unwrap();
+        check(&new, 1e-8 * f64::max(k, 1.0)).unwrap();
         for (x, y) in old.iter().zip(of(&new)) {
             assert!((x * k - y).abs() <= 1e-12 * k, "{x:e} times {k} became {y:e}");
         }

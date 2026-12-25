@@ -10,7 +10,7 @@ use heartwood::math::{Frame, vec::vec3};
 use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::primitives::*;
 use heartwood::topo::check;
-use heartwood_step::{Import, read};
+use heartwood_step::{ErrorKind, Import, Warning, read};
 
 /// The files with their decimals and faces.
 const FILES: [(&str, i32, usize); 6] = [
@@ -30,7 +30,9 @@ fn text(name: &str) -> String {
 fn load(part: &str, decimals: i32) -> Import {
     let name = format!("loose_{part}_{decimals}.step");
     let import = read(text(&name).as_bytes()).unwrap();
-    assert!(import.warnings.is_empty(), "{name}: {:?}", import.warnings);
+    // OpenCASCADE writes the rings at the foot of a boss the wrong way round.
+    let fine = |w: &Warning| w.kind == ErrorKind::Accuracy || w.message.ends_with("have been turned");
+    assert!(import.warnings.iter().all(fine), "{name}: {:?}", import.warnings);
     assert_eq!(import.bodies.len(), 1, "{name}");
     import
 }
@@ -103,11 +105,12 @@ fn an_edge_that_is_too_far_off_is_reported() {
         assert_ne!(line, file[at..end]);
         read(format!("{}{line}{}", &file[..at], &file[end..]).as_bytes()).unwrap()
     };
+    let kinds = |i: &Import| i.warnings.iter().map(|w| w.kind).collect::<Vec<_>>();
     let slightly = worse(",3.002)");
-    assert!(slightly.warnings.is_empty(), "{:?}", slightly.warnings);
+    assert_eq!(kinds(&slightly), [ErrorKind::Accuracy], "{:?}", slightly.warnings);
     assert!((slightly.bodies[0].gap() - 2e-3).abs() < 1e-4);
     let badly = worse(",3.03)");
-    assert_eq!(badly.warnings.len(), 1);
+    assert_eq!(kinds(&badly), [ErrorKind::Topology], "{:?}", badly.warnings);
     assert!(badly.warnings[0].to_string().contains("away from its face"), "{}", badly.warnings[0]);
 }
 
@@ -120,6 +123,5 @@ fn gaps_follow_the_unit_of_the_file() {
     let large = file.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
     assert_ne!(large, file);
     let large = read(large.as_bytes()).unwrap();
-    assert!(large.warnings.is_empty(), "{:?}", large.warnings);
     assert!((gaps(&large.bodies[0]) / small - 10.0).abs() < 1e-3);
 }

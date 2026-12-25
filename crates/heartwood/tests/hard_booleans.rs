@@ -1,14 +1,18 @@
 //! Booleans that went wrong at some point, here or in other kernels.
 
-use heartwood::audit::{audit_body, audit_boolean};
+use heartwood::audit::{Rng, audit_body, audit_boolean};
 use heartwood::boolean::{Op, boolean, intersect, subtract, union, union_all};
-use heartwood::geom::Surface;
+use heartwood::geom::{Curve, Surface};
 use heartwood::mass::{face_mass, volume};
 use heartwood::math::{Frame, Transform, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
+use heartwood::query::{Side, contains};
 use heartwood::sweep::{Profile, extrude, revolve};
-use heartwood::topo::{Body, Face, Fin, check};
+use heartwood::topo::chart::Loc;
+use heartwood::topo::{Body, EdgeGeom, Face, Fin, check};
+use heartwood::TOL;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::sync::Arc;
 
 /// Volumes of the union, the common part and the difference. Each result has
 /// to be a sound body that holds the right points, and the volumes have to add
@@ -310,4 +314,196 @@ fn a_plug_that_fills_its_hole() {
     every_way(|_| (hollow.clone(), cube(3.0)), [1000.0, 0.0, 784.0, 216.0], 1e-9);
     assert_eq!(union(&hollow, &cube(3.0)).unwrap().face_count(), 6);
     assert_eq!(union(&cube(3.0), &hollow).unwrap().face_count(), 6);
+}
+
+/// Faces along the axes that are almost flush, off by less than the tolerance to
+/// either side. The solids share a volume, stand on each other, or lie side by side.
+#[test]
+fn faces_along_the_axes_that_are_almost_flush() {
+    let cube = block(&Frame::WORLD, vec3(2.0, 2.0, 2.0));
+    for off in [0.0, 1e-9, 1e-8, 4e-8, 9e-8, -1e-9, -1e-8, -4e-8, -9e-8] {
+        let at = |x: f64, y: f64, z: f64| Frame::WORLD.at(vec3(x, y, z));
+        // One that holds the cube, one on top of it, and one that sticks out below.
+        let holds = block(&at(-2.0, -2.0, -2.0), vec3(6.0, 6.0, 4.0 + off));
+        let above = block(&at(-1.0, 0.5, 2.0 + off), vec3(4.0, 1.0, 1.0));
+        let through = block(&at(0.5, 0.5, -1.0), vec3(1.0, 1.0, 3.0 + off));
+        for (other, shared) in [(&holds, 8.0), (&above, 0.0), (&through, 2.0)] {
+            let v = volume(other);
+            for (got, want) in all(&cube, other).into_iter().zip([8.0 + v - shared, shared, 8.0 - shared]) {
+                assert!((got - want).abs() < 1e-5, "{off:e}: {got} and not {want}");
+            }
+        }
+    }
+}
+
+/// The ring touches the end of the rod along the middle of its rim, so all of
+/// that end stays.
+#[test]
+fn a_ring_on_the_rim_of_a_rod() {
+    let ring = 4.0 * PI * PI;
+    let on = |t: f64| torus(&turned(vec3(0.0, 0.0, 4.0), Vec3::Z, t), 2.0, 1.0);
+    let rod = |r: f64, t: f64| cylinder(&turned(Vec3::ZERO, Vec3::Z, -t), r, 3.0);
+    let v = 12.0 * PI;
+    every_way(|t| (rod(2.0, t), on(t)), [v + ring, 0.0, v, ring], 1e-7);
+    let tube = |t: f64| {
+        let hole = cylinder(&Frame::from_z(vec3(0.0, 0.0, -1.0), Vec3::Z), 2.0, 5.0);
+        subtract(&rod(3.0, t), &hole).unwrap()
+    };
+    let v = 15.0 * PI;
+    every_way(|t| (tube(t), on(t)), [v + ring, 0.0, v, ring], 1e-7);
+}
+
+/// Two parts of the ring's wall end at the same place of the ring.
+#[test]
+fn a_rod_that_ends_in_a_ring() {
+    let ring = torus(&Frame::from_zx(vec3(2.0, 2.0, 1.0), Vec3::Y, Vec3::Z), 3.0, 1.0);
+    let rod = cylinder(&Frame::from_zx(vec3(-1.0, 2.0, 0.0), -Vec3::Z, Vec3::X), 2.0, 1.0);
+    let [_, common, rest] = all(&ring, &rod);
+    assert!(common < 4.0 * PI && rest > 0.0, "{common} and {rest}");
+}
+
+#[test]
+fn a_cone_whose_wall_only_grazes_a_frustum() {
+    let a = cone(&Frame::from_z(vec3(2.0, -1.0, 0.0), -Vec3::Y), 0.0, 1.0, 2.0);
+    all(&a, &cone(&Frame::from_z(vec3(2.0, 0.0, 0.0), Vec3::Z), 1.0, 2.0, 3.0));
+}
+
+/// The black cells of a chess board of three layers. Every cell touches others
+/// along edges, and nothing else.
+#[test]
+fn shells_that_touch_along_their_edges() {
+    let t = Transform::rotate(vec3(1.0, 2.0, 0.5), vec3(0.3, -0.5, 0.8).unit(), 0.777);
+    let black = (0..27).map(|k| [k % 3, k / 3 % 3, k / 9]).filter(|c| (c[0] + c[1] + c[2]) % 2 == 0);
+    let cube = |[x, y, z]: [i32; 3]| {
+        let p = vec3(x as f64, y as f64, z as f64);
+        block_between(p, p + vec3(1.0, 1.0, 1.0)).transformed(&t)
+    };
+    let c = union_all(&black.map(cube).collect::<Vec<_>>()).unwrap();
+    check(&c, 1e-7).unwrap();
+    audit_body(&c).unwrap();
+    assert!((volume(&c) - 14.0).abs() < 1e-9);
+    assert_eq!((c.face_count(), c.edge_count()), (84, 168));
+}
+
+/// A slot in the shape of a C and a bar in its opening. Along one line the slot
+/// lies below the bar, along another one the bar lies below the slot. Each solid
+/// has a wall that is flat, round about one axis or round about a point.
+#[test]
+fn holes_that_hook_around_each_other() {
+    let outline = |f: &Frame, pts: &[[f64; 2]]| {
+        prism(f, &pts.iter().map(|p| vec2(p[0] - 5.0, p[1] - 2.5)).collect::<Vec<_>>(), 30.0)
+    };
+    let inner = [[4.5, 0.0], [4.5, 1.0], [1.0, 1.0], [1.0, 4.0], [10.0, 4.0]];
+    let slot = [&[[0.0, 0.0]], &inner[..], &[[10.0, 5.0], [0.0, 5.0]]].concat();
+    let bar = [[2.0, 2.0], [6.0, 2.0], [6.0, 3.0], [2.0, 3.0]];
+    let solids = [
+        block_between(vec3(-6.0, -4.0, 9.0), vec3(6.0, 4.0, 10.0)),
+        cylinder(&Frame::from_z(vec3(0.0, -8.0, 0.0), Vec3::Y), 9.0, 16.0),
+        cylinder(&Frame::from_z(vec3(-8.0, 0.0, 0.0), Vec3::X), 9.0, 16.0),
+        sphere(&Frame::WORLD, 9.0),
+    ];
+    for turn in [0.0, 0.7, 1.9, 3.3, 5.0] {
+        let f = turned(Vec3::ZERO, Vec3::Z, turn);
+        let (slot, bar) = (outline(&f, &slot), outline(&f, &bar));
+        for solid in &solids {
+            let cut = |tool: &Body| volume(&intersect(solid, tool).unwrap());
+            let want = volume(solid) - cut(&slot) - cut(&bar);
+            let [_, _, rest] = all(solid, &union(&slot, &bar).unwrap());
+            assert!((rest - want).abs() < 1e-6, "{rest} and not {want}");
+            // One after the other, and a peg that goes back into the bar.
+            let c = subtract(&subtract(solid, &slot).unwrap(), &bar).unwrap();
+            check(&c, 1e-7).unwrap();
+            assert!((volume(&c) - want).abs() < 1e-6);
+            let [back, _, _] = all(&c, &intersect(solid, &bar).unwrap());
+            assert!((back - want - cut(&bar)).abs() < 1e-6);
+        }
+    }
+}
+
+/// A plane that touches a ring from inside in two places cuts it in two circles that
+/// cross there. In every position half of the ring is on each side.
+#[test]
+#[ignore = "refused in some positions: contradictory evidence about the face of the ring"]
+fn a_plane_that_touches_a_ring_twice() {
+    let ring = torus(&Frame::WORLD, 5.0, 1.0);
+    let f = Frame::from_z(Vec3::ZERO, vec3(-0.2, 0.0, 24f64.sqrt() / 5.0));
+    let half = block(&f.at(f.to_world(Vec3::splat(-9.0))), vec3(18.0, 18.0, 9.0));
+    for k in 0..12 {
+        let axis = vec3(1.0, 0.3 * k as f64, 0.7 - 0.2 * k as f64).unit();
+        let t = Transform::rotate(Vec3::ZERO, axis, 0.4 * k as f64);
+        let v = all(&ring.transformed(&t), &half.transformed(&t));
+        assert!((v[1] - 0.5 * volume(&ring)).abs() < 1e-6, "{k}: {v:?}");
+    }
+}
+
+/// The block on the ring ends on the inner equator, and the rod runs into the
+/// other side of the ring.
+#[test]
+fn a_cut_far_from_a_block_on_a_ring() {
+    let ring = torus(&Frame::WORLD, 3.0, 1.0);
+    let block = block_between(vec3(-1.0, 0.0, -2.0), vec3(1.0, 3.0, 0.0));
+    let rod = cylinder(&Frame::from_z(vec3(-3.0, -3.0, 0.0), Vec3::Y), 1.0, 3.0);
+    let want = volume(&subtract(&rod, &ring).unwrap());
+    let mut r = Rng::new(5);
+    for _ in 0..40 {
+        let axis = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+        let t = Transform::rotate(Vec3::ZERO, axis, 3.0 * r.unit());
+        let [ring, block, rod] = [&ring, &block, &rod].map(|b| b.transformed(&t));
+        let whole = union(&ring, &block).unwrap();
+        let rest = subtract(&rod, &whole).unwrap();
+        assert!((volume(&rest) - want).abs() < 1e-7, "{} and not {want}", volume(&rest));
+        // The box holds the whole ring.
+        let bb = whole.bbox();
+        assert!((bb.union(ring.bbox()).diagonal() - bb.diagonal()).abs() < 1e-9);
+    }
+}
+
+/// All edges run along the axes, so many points have a corner of the ring's face
+/// exactly above them or beside them on the ring.
+#[test]
+fn a_block_along_the_axes_of_a_ring() {
+    let ring = torus(&Frame::from_z(vec3(3.0, 2.0, 4.0), Vec3::X), 2.0, 1.0);
+    let whole = union(&ring, &block_between(vec3(2.0, 1.0, 2.0), vec3(3.0, 4.0, 5.0))).unwrap();
+    // The block lies within the box of the ring.
+    let (all, own) = (whole.bbox(), ring.bbox());
+    assert!((all.union(own).diagonal() - all.diagonal()).abs() < 1e-9, "{all:?} and {own:?}");
+    for i in 0..12 * 28 * 28 {
+        let k = [i % 12, i / 12 % 28, i / 336].map(|k| 0.25 * k as f64 + 0.125);
+        let p = vec3(1.5 + k[0], k[1] - 1.5, k[2] + 0.5);
+        let block = p.x > 2.0 && p.x < 3.0 && p.y > 1.0 && p.y < 4.0 && p.z > 2.0 && p.z < 5.0;
+        let out = (p.y - 2.0).hypot(p.z - 4.0) - 2.0;
+        let want = block || out.hypot(p.x - 3.0) < 1.0;
+        assert_eq!(contains(&whole, p, 0.0) == Side::In, want, "{p:?}");
+    }
+}
+
+/// A face that goes round the whole ring but for a belt as narrow as a few
+/// tolerances holds every point outside of the belt.
+#[test]
+fn a_ring_without_a_narrow_belt() {
+    let ring = Surface::Torus { f: Frame::WORLD, major: 300.0, minor: 100.0 };
+    for half in [1e-2, 1e-4, 1e-5, 1e-6, 2e-7] {
+        let mut b = Body::new();
+        let sides = [(-half, false), (half, true)].map(|(v, fwd)| {
+            let at = Frame::from_z(vec3(0.0, 0.0, 100.0 * f64::sin(v)), Vec3::Z);
+            let circle = Curve::circle(at, 300.0 + 100.0 * f64::cos(v));
+            let g = EdgeGeom::new(circle, 0.0, 2.0 * PI);
+            let x = b.add_vertex(g.start());
+            vec![Fin { edge: b.add_edge(Arc::new(g), [x, x]), fwd }]
+        });
+        let f = b.add_face(Face::new(ring.clone(), true, sides));
+        for v in [0.25, 1.5, -1.5, 3.0] {
+            let p = ring.eval(vec2(0.7, v));
+            assert_eq!(b.chart(f).locate(p, TOL), Loc::In, "half a belt of {half} at {v}");
+        }
+    }
+}
+
+/// The tip of the cone lies on the wall of the rod.
+#[test]
+#[ignore = "the volume is wrong until mass.rs is repaired"]
+fn a_cone_whose_tip_lies_on_a_rod() {
+    let a = cylinder(&Frame::from_z(Vec3::ZERO, Vec3::Z), 1.0, 5.0);
+    let [_, common, _] = all(&a, &cone(&Frame::from_z(vec3(0.0, 1.0, 1.0), Vec3::Z), 0.0, 1.0, 3.0));
+    assert!((common - 1.31635).abs() < 1e-3, "{common}");
 }

@@ -1,0 +1,19 @@
+[package]
+name = "heartwood-xt"
+description = "Reads Parasolid XT files (.x_t and .x_b) for the Heartwood kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["heartwood/parallel", "heartwood-step/parallel"]
+
+[dependencies]
+heartwood = { path = "../heartwood", default-features = false }
+heartwood-step = { path = "../heartwood-step", default-features = false }
+
+[lints]
+workspace = true

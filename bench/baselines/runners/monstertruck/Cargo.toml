@@ -1,0 +1,11 @@
+[package]
+name = "bench-monstertruck"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+kernel-bench = { path = "../../../../crates/kernel-bench" }
+monstertruck = { version = "=0.4.3", default-features = false, features = ["solid", "step"] }

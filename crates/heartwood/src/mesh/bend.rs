@@ -10,7 +10,7 @@
 use crate::geom::free::Free;
 use crate::geom::nurbs::{NurbsSurface, SurfaceD2};
 use crate::math::vec::vec2;
-use crate::math::{Point, Vec2, Vec3};
+use crate::math::{Point, Vec2, Vec3, ln};
 use std::f64::consts::TAU;
 
 /// The plane in which a face is laid out. Its outside is on the left-handed
@@ -137,7 +137,7 @@ fn crowd(v: &[f64], speed: impl Fn(usize) -> f64) -> Vec<f64> {
         let ratio = (last / next).max(next / last);
         last = next;
         let n = if ratio > MOST && ratio.is_finite() && w[1] - w[0] > tiny && v.len() < 100 {
-            (ratio.ln() / MOST.ln()).ceil().min(6.0) as usize
+            (ln(ratio) / ln(MOST)).ceil().min(6.0) as usize
         } else {
             1
         };
