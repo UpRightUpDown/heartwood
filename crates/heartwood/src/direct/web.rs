@@ -7,13 +7,15 @@
 //! the vertex, counter-clockwise seen from outside.
 
 use super::change::Change;
+use super::events::Shrunk;
+use super::kept::{Changes, Kept};
 use crate::geom::{Curve, Surface};
 use crate::math::{Aabb, Point, Vec3};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
@@ -38,6 +40,10 @@ impl Hasher for IdHasher {
     }
 }
 pub(super) type IdMap = HashMap<u32, u32, BuildHasherDefault<IdHasher>>;
+pub(super) type IdSet = HashSet<u32, BuildHasherDefault<IdHasher>>;
+
+/// With more loops than this, a face gets a table of where its edges are.
+const FEW_LOOPS: usize = 8;
 
 /// A face in the web.
 #[derive(Clone)]
@@ -51,8 +57,13 @@ pub(super) struct Patch<'a> {
     pub into: u32,
     /// Whether all loops of the old face are in the web.
     pub full: bool,
-    /// Loops of the old face that are in the web, when not all are.
-    loaded: SmallVec<[u32; 2]>,
+    /// How many loops of the old face are in the web, when not all are.
+    loaded: u32,
+    /// One of the half edges that have the face to their left. The others follow
+    /// in [`Half::beside`].
+    side: u32,
+    /// Its entry among what fails later on, 0 for none.
+    pub ticket: u32,
     /// The surface closes by itself and lost all its loops.
     pub whole: bool,
     /// Faces merged into this one.
@@ -62,14 +73,9 @@ pub(super) struct Patch<'a> {
 }
 
 impl Patch<'_> {
-    /// Whether a loop of the old face is in the web.
-    pub fn has_loaded(&self, l: u32) -> bool {
-        self.full || self.loaded.contains(&l)
-    }
-
     /// Whether some loops of the old face are not in the web.
     pub fn has_more(&self) -> bool {
-        !self.full && self.loaded.len() < self.old.loops.len()
+        !self.full && (self.loaded as usize) < self.old.loops.len()
     }
 
     /// Whether the outside of the face became its inside.
@@ -98,12 +104,29 @@ pub(super) struct Link {
     pub born: f64,
     /// The end result, once it is known.
     pub geom: Option<Arc<EdgeGeom>>,
-    /// Where it was just before the event at hand.
-    pub seen: Option<Arc<EdgeGeom>>,
-    /// Last place where it was sound and first place where it was not.
-    pub fail: Option<(f64, f64)>,
+    /// Where it was just before an event, and which event that was.
+    pub seen: (u32, Option<Arc<EdgeGeom>>),
+    /// Its entry among what fails later on, 0 for none.
+    pub ticket: u32,
     /// How long it was where it was looked at.
     pub known: Cell<Known>,
+    /// Where a point of it went, for a ring.
+    pub trail: Trail,
+}
+
+/// Where a point went after it was made.
+#[derive(Clone)]
+pub(super) struct Trail {
+    /// Places it was followed to, in order.
+    pub places: RefCell<Vec<(f64, Point)>>,
+    /// The first place that is known where it is gone.
+    pub lost: Cell<f64>,
+}
+
+impl Default for Trail {
+    fn default() -> Trail {
+        Trail { places: RefCell::default(), lost: Cell::new(f64::INFINITY) }
+    }
 }
 
 /// Lengths of an arc that were measured already. Finding out whether an arc grew
@@ -132,9 +155,12 @@ pub(super) struct Half {
     pub prev: u32,
     /// Whether the edges around the vertex it leaves were gone through.
     pub seen: bool,
+    /// The next and the last one of all that have the same face to their left, in
+    /// no order. They go round in a ring.
+    beside: [u32; 2],
 }
 
-const LOOSE: Half = Half { face: NONE, next: NONE, prev: NONE, seen: false };
+const LOOSE: Half = Half { face: NONE, next: NONE, prev: NONE, seen: false, beside: [NONE; 2] };
 
 /// A vertex in the web.
 #[derive(Clone)]
@@ -145,10 +171,7 @@ pub(super) struct Knot {
     /// Where it was at `born`, and where the search for its place starts.
     pub from: Point,
     pub born: f64,
-    /// Places it was followed to after `born`, in order.
-    pub trail: RefCell<Vec<(f64, Point)>>,
-    /// The first place that is known where it is gone.
-    pub lost: Cell<f64>,
+    pub trail: Trail,
     /// A half edge that leaves it.
     pub leave: u32,
     /// Sign of the triple product of the three outward normals, going round
@@ -157,31 +180,67 @@ pub(super) struct Knot {
     pub p: Option<Point>,
 }
 
-#[derive(Clone)]
 pub(super) struct Web<'a> {
     pub body: &'a Body,
-    pub faces: Vec<Patch<'a>>,
-    pub edges: Vec<Link>,
-    pub half: Vec<Half>,
-    pub verts: Vec<Knot>,
+    pub faces: Kept<Patch<'a>>,
+    pub edges: Kept<Link>,
+    pub half: Kept<Half>,
+    pub verts: Kept<Knot>,
     face_ix: IdMap,
     edge_ix: IdMap,
     vert_ix: IdMap,
+    /// For old faces with many loops, the loop of each of their half edges.
+    loop_ix: HashMap<FaceId, IdMap, BuildHasherDefault<IdHasher>>,
+    /// Edges and corners that `survey` has not seen yet.
+    pub unseen: [Vec<u32>; 2],
+    /// Edges to place at the end of the edit. Some may be placed already, or gone.
+    pub open: Vec<u32>,
+    /// Faces whose outline is not the one that `folded` saw, among others.
+    pub changed: Vec<u32>,
+    /// The number of the event at hand.
+    pub event: u32,
+    /// How many faces, edges and corners have gone.
+    pub gone: u32,
+    /// Whether some surface turns or opens on the way.
+    pub turns: bool,
+    /// Faces that shrank to nothing in an edit where surfaces turn.
+    pub shrunk: Vec<Shrunk>,
+    /// `gone` at the beginning of each open trial.
+    trials: Vec<u32>,
+}
+
+/// What a trial changed in the web.
+pub(super) struct Trial<'a> {
+    faces: Changes<Patch<'a>>,
+    edges: Changes<Link>,
+    half: Changes<Half>,
+    verts: Changes<Knot>,
+    gone: u32,
 }
 
 pub(super) type Star = SmallVec<[u32; 6]>;
+pub(super) type Sides = SmallVec<[u32; 4]>;
 
 impl<'a> Web<'a> {
     pub fn new(body: &'a Body, changes: Vec<(FaceId, Change)>) -> Web<'a> {
         let mut w = Web {
             body,
-            faces: Vec::with_capacity(changes.len() * 2 + 4),
-            edges: Vec::new(),
-            half: Vec::new(),
-            verts: Vec::new(),
+            faces: Kept::with_capacity(changes.len() * 2 + 4),
+            edges: Kept::with_capacity(0),
+            half: Kept::with_capacity(0),
+            verts: Kept::with_capacity(0),
             face_ix: IdMap::default(),
             edge_ix: IdMap::default(),
             vert_ix: IdMap::default(),
+            loop_ix: HashMap::default(),
+            unseen: Default::default(),
+            open: Vec::new(),
+            changed: Vec::new(),
+            event: 1,
+            gone: 0,
+            turns: false,
+            shrunk: Vec::new(),
+            trials: Vec::new(),
         };
         for (id, c) in changes {
             let f = w.face(id);
@@ -205,29 +264,92 @@ impl<'a> Web<'a> {
         w
     }
 
+    /// Begins a trial, which ends with `keep` or `undo`. Copies of the web would
+    /// make every one of them cost as much as the web is large.
+    pub fn begin(&mut self) {
+        self.trials.push(self.gone);
+        self.faces.begin();
+        self.edges.begin();
+        self.half.begin();
+        self.verts.begin();
+    }
+
+    /// Ends a trial and leaves the web as it is.
+    pub fn keep(&mut self) {
+        self.trials.pop();
+        self.faces.keep();
+        self.edges.keep();
+        self.half.keep();
+        self.verts.keep();
+    }
+
+    /// Ends a trial and takes back what it did. The lists of things to do may keep
+    /// some that are not there any more.
+    pub fn undo(&mut self) -> Trial<'a> {
+        let gone = std::mem::replace(&mut self.gone, self.trials.pop().expect("an open trial"));
+        let (faces, edges) = (self.faces.undo(), self.edges.undo());
+        let (half, verts) = (self.half.undo(), self.verts.undo());
+        for p in &faces.more {
+            self.face_ix.remove(&p.id.0);
+        }
+        for l in edges.more.iter().filter(|l| l.id.is_some()) {
+            self.edge_ix.remove(&l.id.0);
+        }
+        for k in verts.more.iter().filter(|k| k.id.is_some()) {
+            self.vert_ix.remove(&k.id.0);
+        }
+        Trial { faces, edges, half, verts, gone }
+    }
+
+    /// Does what a trial did that was taken back just before.
+    pub fn redo(&mut self, t: Trial<'a>) {
+        let n = self.faces.len() as u32;
+        self.face_ix.extend(t.faces.more.iter().zip(n..).map(|(p, i)| (p.id.0, i)));
+        let n = self.edges.len() as u32;
+        let old = t.edges.more.iter().zip(n..).filter(|x| x.0.id.is_some());
+        self.edge_ix.extend(old.map(|(l, i)| (l.id.0, i)));
+        let n = self.verts.len() as u32;
+        let old = t.verts.more.iter().zip(n..).filter(|x| x.0.id.is_some());
+        self.vert_ix.extend(old.map(|(k, i)| (k.id.0, i)));
+        self.faces.redo(t.faces);
+        self.edges.redo(t.edges);
+        self.half.redo(t.half);
+        self.verts.redo(t.verts);
+        self.gone = t.gone;
+    }
+
     pub fn load_loops(&mut self, f: u32) {
-        let p = &mut self.faces[f as usize];
-        if std::mem::replace(&mut p.full, true) {
+        if self.faces[f as usize].full {
             return;
         }
-        let mut had = std::mem::take(&mut p.loaded);
-        had.sort_unstable();
-        for l in 0..p.old.loops.len() as u32 {
-            if had.binary_search(&l).is_err() {
+        for l in 0..self.faces[f as usize].old.loops.len() as u32 {
+            if !self.has_loaded(f, l) {
                 self.read_loop(f, l);
             }
         }
+        self.faces[f as usize].full = true;
+    }
+
+    /// Whether a loop of the old face is in the web.
+    pub fn has_loaded(&self, f: u32, l: u32) -> bool {
+        let p = &self.faces[f as usize];
+        // Half edges keep their mark when their edge goes.
+        p.full
+            || p.old.loops[l as usize].first().is_some_and(|x| {
+                let e = self.find_edge(x.edge);
+                e.is_some_and(|e| self.half[(2 * e + x.fwd as u32) as usize].face != NONE)
+            })
     }
 
     /// Brings a face into the web as if it had changed.
     pub fn open_face(&mut self, f: u32) {
         self.load_loops(f);
-        for h in 0..self.half.len() as u32 {
+        for h in self.sides_of(f) {
             // An edge that was reached from its other end is known already, but
             // its corner on this side may not be.
             let known = self.edges[(h / 2) as usize].dirty
                 && (self.start(h) == NONE || self.half[h as usize].seen);
-            if self.is_live(h) && self.left(h) == f && !known {
+            if !known {
                 self.wake(h / 2);
             }
         }
@@ -252,7 +374,7 @@ impl<'a> Web<'a> {
     /// make two separate rounds, and each gets a corner of its own, because the
     /// edit can take them apart.
     fn wake(&mut self, e: u32) {
-        self.edges[e as usize].dirty = true;
+        self.touch(e);
         self.load_half(2 * e);
         self.load_half(2 * e + 1);
         for d in [1, 0] {
@@ -262,19 +384,21 @@ impl<'a> Web<'a> {
             if v == NONE || self.half[first as usize].seen {
                 continue;
             }
-            let knot = &mut self.verts[v as usize];
+            let knot = &self.verts[v as usize];
             let v = if knot.moved {
                 let from = knot.from;
                 self.add_vert(from, first, 0.0)
             } else {
+                let knot = &mut self.verts[v as usize];
                 knot.moved = true;
                 knot.p = None;
                 knot.leave = first;
                 v
             };
+            self.unseen[1].push(v);
             let mut h = first;
             loop {
-                self.edges[(h / 2) as usize].dirty = true;
+                self.touch(h / 2);
                 self.half[h as usize].seen = true;
                 self.set_end(h ^ 1, v);
                 h = self.half[h as usize].prev ^ 1;
@@ -283,6 +407,14 @@ impl<'a> Web<'a> {
                     break;
                 }
             }
+        }
+    }
+
+    /// Marks an edge as one to look at and to place anew.
+    fn touch(&mut self, e: u32) {
+        if !std::mem::replace(&mut self.edges[e as usize].dirty, true) {
+            self.unseen[0].push(e);
+            self.open.push(e);
         }
     }
 
@@ -300,7 +432,9 @@ impl<'a> Web<'a> {
             live: true,
             into: f,
             full: false,
-            loaded: SmallVec::new(),
+            loaded: 0,
+            side: NONE,
+            ticket: 0,
             whole: false,
             also: SmallVec::new(),
             surf: Some(old.surface.clone()),
@@ -334,11 +468,13 @@ impl<'a> Web<'a> {
             fresh: false,
             born: 0.0,
             geom: None,
-            seen: None,
-            fail: None,
+            seen: (0, None),
+            ticket: 0,
             known: Cell::default(),
+            trail: Trail::default(),
         });
-        self.half.extend([LOOSE; 2]);
+        self.half.push(LOOSE);
+        self.half.push(LOOSE);
         self.edge_ix.insert(id.0, e);
         e
     }
@@ -355,8 +491,7 @@ impl<'a> Web<'a> {
             moved: false,
             from,
             born: 0.0,
-            trail: RefCell::default(),
-            lost: Cell::new(f64::INFINITY),
+            trail: Trail::default(),
             leave: NONE,
             turn: UNSEEN,
             p: Some(from),
@@ -371,7 +506,7 @@ impl<'a> Web<'a> {
         let mut last = NONE;
         for fin in fins.iter() {
             let h = 2 * self.edge(fin.edge) + fin.fwd as u32;
-            self.half[h as usize].face = f;
+            self.enter(h, f);
             if last == NONE {
                 first = h;
             } else {
@@ -385,7 +520,7 @@ impl<'a> Web<'a> {
     }
 
     /// Makes sure the loop with this half edge is in the web.
-    fn load_half(&mut self, h: u32) {
+    pub fn load_half(&mut self, h: u32) {
         if self.half[h as usize].face != NONE {
             return;
         }
@@ -394,11 +529,111 @@ impl<'a> Web<'a> {
         let edge = self.body.edge(id);
         let u = edge.uses.iter().find(|u| u.fwd == fwd).expect("an edge has two uses");
         let f = self.face(u.face);
-        let fin = Fin { edge: id, fwd };
-        let loops = &self.faces[f as usize].old.loops;
-        let l = loops.iter().position(|l| l.contains(&fin)).expect("a face has its fins");
-        self.faces[f as usize].loaded.push(l as u32);
-        self.read_loop(f, l as u32);
+        let l = self.loop_of(u.face, Fin { edge: id, fwd });
+        self.faces[f as usize].loaded += 1;
+        self.read_loop(f, l);
+    }
+
+    /// The loop of an old face that a half edge is in.
+    fn loop_of(&mut self, id: FaceId, fin: Fin) -> u32 {
+        let loops = &self.body.face(id).loops;
+        if loops.len() <= FEW_LOOPS {
+            return loops.iter().position(|l| l.contains(&fin)).expect("a face has its fins")
+                as u32;
+        }
+        let key = |x: &Fin| 2 * x.edge.0 + x.fwd as u32;
+        let ix = self.loop_ix.entry(id).or_insert_with(|| {
+            let all = loops.iter().zip(0..).flat_map(|(l, i)| l.iter().map(move |x| (x, i)));
+            all.map(|(x, i)| (key(x), i)).collect()
+        });
+        ix[&key(&fin)]
+    }
+
+    /// Puts a face to the left of a half edge.
+    pub fn enter(&mut self, h: u32, f: u32) {
+        let f = self.root(f);
+        self.half[h as usize].face = f;
+        let first = self.faces[f as usize].side;
+        if first == NONE {
+            self.half[h as usize].beside = [h; 2];
+            self.faces[f as usize].side = h;
+            return;
+        }
+        let last = self.half[first as usize].beside[1];
+        self.half[h as usize].beside = [first, last];
+        self.half[last as usize].beside[0] = h;
+        self.half[first as usize].beside[1] = h;
+    }
+
+    /// Takes a half edge out of the list of its face. It keeps its mark.
+    pub fn leave(&mut self, h: u32) {
+        let Half { face, beside: [next, last], .. } = self.half[h as usize];
+        if face == NONE || next == NONE {
+            return;
+        }
+        let f = self.root(face) as usize;
+        if next != h {
+            self.half[last as usize].beside[0] = next;
+            self.half[next as usize].beside[1] = last;
+        }
+        if self.faces[f].side == h {
+            self.faces[f].side = if next == h { NONE } else { next };
+        }
+        self.half[h as usize].beside = [NONE; 2];
+    }
+
+    /// The live half edges with a face to their left, in order, or `None` when
+    /// there are more than `most`.
+    pub fn few_sides(&self, f: u32, most: usize) -> Option<Sides> {
+        let mut out = Sides::new();
+        let first = self.faces[self.root(f) as usize].side;
+        let mut h = first;
+        while h != NONE {
+            if out.len() == most {
+                return None;
+            }
+            out.push(h);
+            h = self.half[h as usize].beside[0];
+            if h == first {
+                break;
+            }
+        }
+        out.sort_unstable();
+        Some(out)
+    }
+
+    pub fn sides_of(&self, f: u32) -> Sides {
+        self.few_sides(f, usize::MAX).expect("no limit")
+    }
+
+    /// Takes an edge out of the web.
+    pub fn end_edge(&mut self, e: u32) {
+        self.leave(2 * e);
+        self.leave(2 * e + 1);
+        self.edges[e as usize].live = false;
+        self.gone += 1;
+    }
+
+    pub fn end_face(&mut self, f: u32) {
+        self.faces[f as usize].live = false;
+        self.gone += 1;
+    }
+
+    pub fn end_vert(&mut self, v: u32) {
+        self.verts[v as usize].live = false;
+        self.gone += 1;
+    }
+
+    /// Whether it is known where an edge is at the end of the edit.
+    pub fn is_placed(&self, e: u32) -> bool {
+        let link = &self.edges[e as usize];
+        !link.dirty || link.geom.is_some()
+    }
+
+    /// Where an edge was just before the event at hand, if that was looked up.
+    pub fn seen(&self, e: u32) -> Option<&Arc<EdgeGeom>> {
+        let (event, g) = &self.edges[e as usize].seen;
+        g.as_ref().filter(|_| *event == self.event)
     }
 
     /// Makes `b` follow `a`.
@@ -489,8 +724,7 @@ impl<'a> Web<'a> {
     /// Forgets how far a corner was followed.
     pub fn follow_again(&mut self, v: u32) {
         if v != NONE {
-            self.verts[v as usize].trail.get_mut().clear();
-            self.verts[v as usize].lost.set(f64::INFINITY);
+            self.verts[v as usize].trail = Trail::default();
         }
     }
 
@@ -501,17 +735,20 @@ impl<'a> Web<'a> {
             moved: true,
             from,
             born,
-            trail: RefCell::default(),
-            lost: Cell::new(f64::INFINITY),
+            trail: Trail::default(),
             leave,
             turn: UNSEEN,
             p: None,
-        });
-        self.verts.len() as u32 - 1
+        })
     }
 
     /// Adds an edge without neighbours. `base` says where it is, roughly.
     pub fn add_edge(&mut self, base: Arc<EdgeGeom>, sign: i8, born: f64) -> u32 {
+        // New edges only grow at corners that were gone around.
+        for _ in 0..2 {
+            self.half.push(Half { seen: true, ..LOOSE });
+        }
+        self.open.push(self.edges.len() as u32);
         self.edges.push(Link {
             id: EdgeId::NONE,
             v: [NONE; 2],
@@ -522,28 +759,58 @@ impl<'a> Web<'a> {
             fresh: true,
             born,
             geom: None,
-            seen: None,
-            fail: None,
+            seen: (0, None),
+            ticket: 0,
             known: Cell::default(),
-        });
-        // New edges only grow at corners that were gone around.
-        self.half.extend([Half { seen: true, ..LOOSE }; 2]);
-        self.edges.len() as u32 - 1
+            trail: Trail::default(),
+        })
     }
 
-    /// Merges face `b` into face `a`, which lies on the same surface.
-    pub fn merge_faces(&mut self, a: u32, b: u32) {
+    /// Merges face `b` into face `a`, which lies on the same surface. Returns
+    /// edges, among which are all that have the new face on both sides.
+    pub fn merge_faces(&mut self, a: u32, b: u32) -> Vec<u32> {
         let (a, b) = (self.root(a), self.root(b));
         if a == b {
-            return;
+            return Vec::new();
         }
         let (a, b) =
             if self.faces[a as usize].id <= self.faces[b as usize].id { (a, b) } else { (b, a) };
+        let between = self.join_sides(a, b);
         self.faces[b as usize].into = a;
-        self.faces[b as usize].live = false;
+        self.end_face(b);
         let more = std::mem::take(&mut self.faces[b as usize].also);
         self.faces[a as usize].also.push(b);
         self.faces[a as usize].also.extend(more);
+        between
+    }
+
+    /// Puts the half edges of face `b` with those of face `a`, and returns the
+    /// edges of the one that has fewer.
+    fn join_sides(&mut self, a: u32, b: u32) -> Vec<u32> {
+        let [x, y] = [a, b].map(|f| self.faces[f as usize].side);
+        if x == NONE || y == NONE {
+            self.faces[a as usize].side = if x == NONE { y } else { x };
+            self.faces[b as usize].side = NONE;
+            return Vec::new();
+        }
+        // Going around both at the same pace ends after the smaller one.
+        let mut around = [Vec::new(), Vec::new()];
+        let (mut h, mut k) = (x, y);
+        let fewer = loop {
+            around[0].push(h / 2);
+            around[1].push(k / 2);
+            (h, k) = (self.half[h as usize].beside[0], self.half[k as usize].beside[0]);
+            if h == x || k == y {
+                break (h != x) as usize;
+            }
+        };
+        let [p, q] = [x, y].map(|h| self.half[h as usize].beside[1]);
+        self.half[p as usize].beside[0] = y;
+        self.half[y as usize].beside[1] = p;
+        self.half[q as usize].beside[0] = x;
+        self.half[x as usize].beside[1] = q;
+        self.faces[b as usize].side = NONE;
+        std::mem::take(&mut around[fewer])
     }
 
     /// The loops in the web by face, as chains of half edges, without those

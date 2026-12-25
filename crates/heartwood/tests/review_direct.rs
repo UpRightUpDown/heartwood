@@ -419,6 +419,20 @@ fn common_volume(all: &[Half], size: f64) -> Option<f64> {
     (sum.norm() <= 1e-7 * total).then_some(volume)
 }
 
+/// A block of about the size `k` around the origin with some corners cut off.
+fn convex(r: &mut Dice, k: f64) -> Body {
+    let s = [0; 3].map(|_| k * r.between(0.3, 1.0));
+    let mut b = boxed(s.map(|x| -x), s.map(|x| 2.0 * x));
+    for _ in 0..2 + r.below(6) {
+        let n = r.direction();
+        let reach = n.x.abs() * s[0] + n.y.abs() * s[1] + n.z.abs() * s[2];
+        let f = Frame::from_z(n * (reach * r.between(0.55, 0.98)), n);
+        let f = f.at(f.to_world(vec3(-10.0 * k, -10.0 * k, 0.0)));
+        b = subtract(&b, &block(&f, Vec3::splat(20.0 * k))).unwrap();
+    }
+    b
+}
+
 /// Convex bodies of all sizes. Whatever faces an edit leaves, the result is what
 /// their half spaces have in common.
 #[test]
@@ -427,15 +441,7 @@ fn convex_bodies_are_what_their_faces_have_in_common() {
     for seed in seeds(150) {
         let mut r = Dice::new(seed);
         let k = r.decades(-1.0, 3.0);
-        let s = [0; 3].map(|_| k * r.between(0.3, 1.0));
-        let mut b = boxed(s.map(|x| -x), s.map(|x| 2.0 * x));
-        for _ in 0..2 + r.below(6) {
-            let n = r.direction();
-            let reach = n.x.abs() * s[0] + n.y.abs() * s[1] + n.z.abs() * s[2];
-            let f = Frame::from_z(n * (reach * r.between(0.55, 0.98)), n);
-            let f = f.at(f.to_world(vec3(-10.0 * k, -10.0 * k, 0.0)));
-            b = subtract(&b, &block(&f, Vec3::splat(20.0 * k))).unwrap();
-        }
+        let b = convex(&mut r, k);
         let (place, far) = r.place();
         let (b, middle) = (b.transformed(&place), place.point(Vec3::ZERO));
         let ids: Vec<FaceId> = b.faces().map(|f| f.0).collect();
@@ -468,6 +474,77 @@ fn convex_bodies_are_what_their_faces_have_in_common() {
         }
     }
     assert!(done > 300, "only {done} edits were carried out");
+}
+
+/// Drafts and turns of convex bodies. A face can shrink to nothing on the way and
+/// have a place again at the end. Then the edit is refused. Otherwise the result
+/// is what the half spaces of all faces have in common, also of those that went.
+#[test]
+fn no_face_goes_that_is_needed_at_the_end() {
+    let (mut done, mut returns, mut refused) = (0, 0, 0);
+    for seed in seeds(300) {
+        let mut r = Dice::new(seed ^ 0xD0AF);
+        let k = r.decades(-0.5, 2.0);
+        let b = convex(&mut r, k);
+        let ids: Vec<FaceId> = b.faces().map(|f| f.0).collect();
+        let half = |f: FaceId| {
+            let (o, n) =
+                (b.face(f).surface.frame().o, b.face(f).normal(b.face(f).surface.frame().o));
+            (o, n)
+        };
+        for round in 0..4 {
+            let pull = r.direction();
+            let neutral = Frame::from_z(r.direction() * (0.5 * k * r.between(0.0, 1.0)), pull);
+            let angle = r.between(-0.5, 0.5);
+            let some: Vec<FaceId> = ids.iter().copied().filter(|_| r.below(3) > 0).collect();
+            let turn = Transform::rotate(neutral.o, pull, angle);
+            // Where the plane of a drafted face meets the neutral plane it stays.
+            let drafted = |(o, n): (Vec3, Vec3)| {
+                let side = n.reject(pull).unit();
+                let down = pull.reject(n);
+                let o = o + down * ((neutral.o - o).dot(pull) / down.dot(pull));
+                (o, side * libm::cos(angle) + pull * libm::sin(angle))
+            };
+            let (result, moves): (_, Vec<FaceId>) = if round < 2 {
+                let steep = |f: &FaceId| half(*f).1.reject(pull).norm() > 0.2;
+                let some: Vec<FaceId> = some.into_iter().filter(steep).collect();
+                (draft(&b, &some, &neutral, pull, angle), some)
+            } else {
+                (move_faces(&b, &some, &turn), some)
+            };
+            let c = match result {
+                Ok(c) => c,
+                Err(DirectError::Returns(_)) => {
+                    returns += 1;
+                    continue;
+                }
+                Err(_) => {
+                    refused += 1;
+                    continue;
+                }
+            };
+            let all: Vec<Half> = ids
+                .iter()
+                .map(|&f| {
+                    let (o, n) = match half(f) {
+                        x if !moves.contains(&f) => x,
+                        x if round < 2 => drafted(x),
+                        (o, n) => (turn.point(o), turn.dir(n)),
+                    };
+                    Half { n, d: n.dot(o) }
+                })
+                .collect();
+            let v = volume(&c);
+            let want = common_volume(&all, k).unwrap_or(f64::INFINITY);
+            assert!(
+                (v - want).abs() < 1e-6 * want + 1e-5 * k * k,
+                "seed {seed}, round {round}: volume {v}, expected {want}, faces {moves:?}"
+            );
+            done += 1;
+        }
+    }
+    println!("{done} edits done, {returns} would lose a face, {refused} refused for other reasons");
+    assert!(done > returns && returns > 0);
 }
 
 /// Balls, rods, cones and blocks, put together at random. An inward offset

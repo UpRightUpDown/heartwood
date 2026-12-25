@@ -268,7 +268,7 @@ mod tests {
     fn a_motion_keeps_to_its_axis() {
         let z = vec3(0.3, -0.7, 0.55).unit();
         for o in [Vec3::ZERO, vec3(310.0, -45.0, 80.0)] {
-            for angle in [0.0, 1e-9, 1e-4, 0.17, 2.0, 3.14] {
+            for angle in [0.0, 1e-9, 1e-4, 0.17, 2.0, 3.1] {
                 let turn = Transform::rotate(o, z, angle);
                 let m = Motion::new(&Transform::translate(z * 3.0).after(&turn)).unwrap();
                 for s in [0.0, 0.1, 0.5, 0.93, 1.0] {

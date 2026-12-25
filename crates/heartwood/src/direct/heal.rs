@@ -8,7 +8,7 @@
 
 use super::change::Change;
 use super::solve::{CUSP, NEAR, SHORT};
-use super::web::{NONE, Star, UNSEEN, Web};
+use super::web::{IdMap, IdSet, NONE, Sides, Star, Trial, UNSEEN, Web};
 use super::{DirectError, Result};
 use crate::TOL;
 use crate::geom::{Curve, Surface};
@@ -27,14 +27,64 @@ pub(super) struct Wound {
     /// Faces that lost a part of their boundary.
     pub faces: Vec<u32>,
     /// The same, for all that were looked at already.
-    all: Vec<u32>,
+    pub all: Vec<u32>,
     /// Faces that stay although they had no width for a moment.
     pub kept: Vec<u32>,
     /// Edges that have to be placed again.
     pub stale: Vec<u32>,
     /// The faces next to edges that shrank to nothing, and their signs.
     gone: Vec<([u32; 2], i8)>,
+    /// Edges between faces that became one, among others.
+    pub inner: Vec<u32>,
+    /// How many of `stale` were tried for having one face on both sides.
+    tried: usize,
 }
+
+/// How long the lists of a wound were at some time.
+#[derive(Clone, Copy)]
+struct Length([usize; 7]);
+
+impl Wound {
+    fn length(&self) -> Length {
+        Length([
+            self.loose.len(),
+            self.faces.len(),
+            self.all.len(),
+            self.kept.len(),
+            self.stale.len(),
+            self.gone.len(),
+            self.inner.len(),
+        ])
+    }
+
+    /// Takes away what came after that, and returns it.
+    fn split_off(&mut self, Length(n): Length) -> Wound {
+        Wound {
+            loose: self.loose.split_off(n[0]),
+            faces: self.faces.split_off(n[1]),
+            all: self.all.split_off(n[2]),
+            kept: self.kept.split_off(n[3]),
+            stale: self.stale.split_off(n[4]),
+            gone: self.gone.split_off(n[5]),
+            inner: self.inner.split_off(n[6]),
+            tried: 0,
+        }
+    }
+
+    fn append(&mut self, w: Wound) {
+        self.loose.extend(w.loose);
+        self.faces.extend(w.faces);
+        self.all.extend(w.all);
+        self.kept.extend(w.kept);
+        self.stale.extend(w.stale);
+        self.gone.extend(w.gone);
+        self.inner.extend(w.inner);
+    }
+}
+
+/// A face with more sides than this, and more than a few for each edge of the
+/// wound, is only judged when the whole edit is done.
+const MANY_SIDES: usize = 64;
 
 /// How to close the gap that faces leave.
 #[derive(Clone, Copy, Debug)]
@@ -45,8 +95,6 @@ enum Way {
     Band,
 }
 
-type Sides = SmallVec<[u32; 4]>;
-
 impl Web<'_> {
     /// Takes out the corner that a half edge leaves.
     pub fn cut(&mut self, w: &mut Wound, h: u32, lo: f64) {
@@ -56,7 +104,7 @@ impl Web<'_> {
         }
         self.open_corner(h);
         let p = self.vertex_at(v, lo).unwrap_or(self.verts[v as usize].from);
-        self.verts[v as usize].live = false;
+        self.end_vert(v);
         for h in self.star_from(h) {
             w.loose.push((h, p));
             self.renew(w, h / 2);
@@ -73,9 +121,11 @@ impl Web<'_> {
         let link = &mut self.edges[e as usize];
         link.dirty = true;
         link.geom = None;
-        link.fail = None;
+        link.ticket = 0;
         link.known = Default::default();
+        link.trail = Default::default();
         w.stale.push(e);
+        self.open.push(e);
         link.v.into_iter().for_each(|v| self.follow_again(v));
         for h in [2 * e, 2 * e + 1] {
             let f = self.left(h);
@@ -98,7 +148,7 @@ impl Web<'_> {
         w.gone.push((sides, self.edges[e as usize].sign));
         self.unlink(2 * e);
         self.unlink(2 * e + 1);
-        self.edges[e as usize].live = false;
+        self.end_edge(e);
     }
 
     /// Takes out an edge that has the same face on both sides.
@@ -122,7 +172,7 @@ impl Web<'_> {
             self.chain(p, m);
             self.chain(q, n);
         }
-        self.edges[e as usize].live = false;
+        self.end_edge(e);
     }
 
     /// Takes out the face between two half edges and makes one edge of them.
@@ -131,27 +181,29 @@ impl Web<'_> {
         self.open_face(f);
         self.cut_ends(w, h / 2, lo);
         self.cut_ends(w, k / 2, lo);
-        if let Some(g) = self.edges[(h / 2) as usize].seen.clone() {
+        if let Some(g) = self.seen(h / 2).cloned() {
             self.edges[(h / 2) as usize].base = g;
         }
         // The half edge on the far side of `k` runs the way of `h`.
         let t = k ^ 1;
         if t == h {
             // Both sides of one edge: nothing is left of it.
-            self.edges[(h / 2) as usize].live = false;
-            self.faces[f as usize].live = false;
+            self.end_edge(h / 2);
+            self.end_face(f);
             return Ok(());
         }
         let g = self.half[t as usize];
-        self.half[h as usize] = g;
+        self.leave(h);
+        self.enter(h, g.face);
+        self.half[h as usize].seen = g.seen;
         if g.next == t {
             self.chain(h, h);
         } else {
             self.chain(g.prev, h);
             self.chain(h, g.next);
         }
-        self.edges[(k / 2) as usize].live = false;
-        self.faces[f as usize].live = false;
+        self.end_edge(k / 2);
+        self.end_face(f);
         let e = h / 2;
         let link = &mut self.edges[e as usize];
         link.fresh = true;
@@ -160,7 +212,7 @@ impl Web<'_> {
         self.resign(e, s);
         if self.edges[e as usize].sign == 0 && self.same_place(self.left(h), self.left(h ^ 1), e, s)
         {
-            self.merge_faces(self.left(h), self.left(h ^ 1));
+            w.inner.extend(self.merge_faces(self.left(h), self.left(h ^ 1)));
         }
         Ok(())
     }
@@ -197,23 +249,14 @@ impl Web<'_> {
 
     /// The live half edges of some faces.
     pub fn sides(&self, faces: &[u32]) -> Vec<(u32, Sides)> {
-        let mut of = vec![NONE; self.faces.len()];
-        let mut out: Vec<(u32, Sides)> = Vec::new();
-        for &f in faces {
-            let f = self.root(f);
-            if self.faces[f as usize].live && of[f as usize] == NONE {
-                of[f as usize] = out.len() as u32;
-                out.push((f, Sides::new()));
-            }
-        }
-        for h in 0..self.half.len() as u32 {
-            if self.is_live(h)
-                && let Some(x) = out.get_mut(of[self.left(h) as usize] as usize)
-            {
-                x.1.push(h);
-            }
-        }
-        out
+        self.roots(faces).into_iter().map(|f| (f, self.sides_of(f))).collect()
+    }
+
+    /// The live faces that some faces are a part of now, each of them once.
+    pub fn roots(&self, faces: &[u32]) -> Vec<u32> {
+        let mut known = IdSet::default();
+        let all = faces.iter().map(|&f| self.root(f));
+        all.filter(|&f| self.faces[f as usize].live && known.insert(f)).collect()
     }
 
     /// Whether some loops of a face are not in the web.
@@ -229,16 +272,17 @@ impl Web<'_> {
             let mut again = false;
             let faces = std::mem::take(&mut w.faces);
             w.all.extend(&faces);
-            for (f, hs) in self.sides(&faces) {
-                // An earlier turn of this loop may have changed the face.
-                if !self.faces[f as usize].live || !hs.iter().all(|&h| self.is_live(h)) {
+            for f in self.roots(&faces) {
+                // An earlier turn of this loop may have taken the face away. Only
+                // those that are bounded by two edges at most can close.
+                let Some(hs) = self.few_sides(f, 2).filter(|_| self.faces[f as usize].live) else {
                     continue;
-                }
+                };
                 let has_to = forced.contains(&f);
                 let more = self.has_more(f);
                 match hs[..] {
                     [] if !more && !self.faces[f as usize].whole => {
-                        self.faces[f as usize].live = false;
+                        self.end_face(f);
                     }
                     [h] if has_to && !more => {
                         self.contract(w, h / 2, lo);
@@ -254,18 +298,20 @@ impl Web<'_> {
                         self.zip(w, h, k, lo, s)?;
                         again = true;
                     }
-                    _ => {
-                        for h in hs {
-                            if h & 1 == 0
-                                && self.is_live(h)
-                                && self.is_live(h ^ 1)
-                                && self.left(h) == self.left(h ^ 1)
-                            {
-                                self.drop_scar(w, h / 2, lo);
-                                again = true;
-                            }
-                        }
-                    }
+                    _ => {}
+                }
+            }
+            // Only edges that were worked on can have got one face on both sides.
+            let mut inner = std::mem::take(&mut w.inner);
+            inner.extend(&w.stale[w.tried..]);
+            w.tried = w.stale.len();
+            inner.sort_unstable();
+            inner.dedup();
+            for e in inner {
+                let [h, t] = [2 * e, 2 * e + 1];
+                if self.is_live(h) && self.is_live(t) && self.left(h) == self.left(t) {
+                    self.drop_scar(w, e, lo);
+                    again = true;
                 }
             }
             if !again {
@@ -284,8 +330,8 @@ impl Web<'_> {
     fn look_back(&self, w: &Wound, e: u32, lo: f64) -> Option<Arc<EdgeGeom>> {
         let open = |v: u32| v != NONE && !self.verts[v as usize].live;
         let link = &self.edges[e as usize];
-        if link.seen.is_some() {
-            return link.seen.clone();
+        if let Some(g) = self.seen(e) {
+            return Some(g.clone());
         }
         if !link.v.into_iter().any(open) {
             return self.geom_at(e, lo);
@@ -328,10 +374,10 @@ impl Web<'_> {
         loose.retain(|x| self.is_live(x.0));
         loose.sort_by_key(|x| x.0);
         let place = |h: u32| loose.binary_search_by_key(&h, |x| x.0).ok().map(|i| loose[i].1);
-        let mut done = vec![false; self.half.len()];
+        let mut done = IdSet::default();
         let mut out = Vec::new();
         for &(h, _) in &loose {
-            if done[h as usize] {
+            if done.contains(&h) {
                 continue;
             }
             let star = self.star_from(h);
@@ -339,7 +385,7 @@ impl Web<'_> {
             let p = at.iter().fold(Vec3::ZERO, |a, &p| a + p) / at.len() as f64;
             let v = self.add_vert(p, h, lo);
             for &k in &star {
-                done[k as usize] = true;
+                done.insert(k);
                 self.set_end(k ^ 1, v);
                 self.renew(w, k / 2);
             }
@@ -388,57 +434,71 @@ impl Web<'_> {
                 continue;
             }
             let id = self.faces[f as usize].id;
-            let mut one = None;
+            let mut one: Option<(Trial, Wound)> = None;
             for set in [&[f][..], &[g]] {
-                if let Ok(c) = self.healed(set, lo, s) {
+                self.begin();
+                let healed = self.heal(set, lo, s);
+                let done = self.undo();
+                if let Ok(more) = healed {
                     if one.is_some() {
                         return Err(DirectError::Ambiguous(id));
                     }
-                    one = Some(c);
+                    one = Some((done, more));
                 }
             }
-            let (web, more) = match one {
-                Some(c) => c,
+            let more = match one {
+                Some((done, more)) => {
+                    self.redo(done);
+                    more
+                }
                 // The roof of a pocket is only a part of the face above it.
                 None if !self.same_outline(w, f, g, lo) => return Err(self.unhealed(f)),
-                None => self.healed(&[f, g], lo, s)?,
+                None => self.heal(&[f, g], lo, s)?,
             };
-            *self = web;
-            w.stale.extend(more.stale);
-            w.faces.extend(more.faces);
-            w.all.extend(more.all);
+            w.append(more);
         }
         Ok(())
     }
 
-    /// The web without some faces, when the ones around them close the gap.
-    pub fn healed(&self, set: &[u32], lo: f64, s: f64) -> Result<(Self, Wound)> {
+    /// Takes faces away, when the ones around them close the gap. The web stays as
+    /// it is otherwise.
+    pub fn heal(&mut self, set: &[u32], lo: f64, s: f64) -> Result<Wound> {
         let mut why = self.unhealed(set[0]);
         for way in [Way::Holes, Way::Band] {
-            let mut c = self.clone();
-            let mut w = Wound::default();
-            let done = c
-                .dissolve(set, &mut w, lo, way)
-                .and_then(|forced| c.tidy(&mut w, lo, s, &forced))
-                .and_then(|_| c.settle_at(&mut w, s))
-                .and_then(|_| c.bounded(&w, s));
-            // A band that is more than a strip stays open.
-            let done = match set.iter().find(|&&f| c.faces[f as usize].live) {
-                Some(&f) if done.is_ok() => Err(self.unhealed(f)),
-                _ => done,
-            };
-            match done {
-                Ok(()) => return Ok((c, w)),
-                Err(e @ DirectError::Ambiguous(_)) => why = e,
-                Err(_) => {}
+            self.begin();
+            match self.heal_by(way, set, lo, s) {
+                Ok(w) => {
+                    self.keep();
+                    return Ok(w);
+                }
+                Err(e) => {
+                    self.undo();
+                    if let DirectError::Ambiguous(_) = e {
+                        why = e;
+                    }
+                }
             }
         }
         Err(why)
     }
 
+    fn heal_by(&mut self, way: Way, set: &[u32], lo: f64, s: f64) -> Result<Wound> {
+        let mut w = Wound::default();
+        let forced = self.dissolve(set, &mut w, lo, way)?;
+        self.tidy(&mut w, lo, s, &forced)?;
+        self.settle_at(&mut w, s)?;
+        self.bounded(&w, s)?;
+        // A band that is more than a strip stays open.
+        match set.iter().find(|&&f| self.faces[f as usize].live) {
+            Some(&f) => Err(self.unhealed(f)),
+            None => Ok(w),
+        }
+    }
+
     /// Groups faces that share an edge or a corner.
     pub fn islands(&self, set: &[u32]) -> Vec<Vec<u32>> {
-        let mut at: super::web::IdMap = Default::default();
+        let mut at = IdMap::default();
+        let of: IdMap = set.iter().copied().zip(0..).collect();
         let mut up: Vec<usize> = (0..set.len()).collect();
         fn find(up: &mut [usize], mut i: usize) -> usize {
             while up[i] != i {
@@ -448,7 +508,7 @@ impl Web<'_> {
             i
         }
         for (f, hs) in self.sides(set) {
-            let i = set.iter().position(|&g| g == f).unwrap();
+            let i = of[&f] as usize;
             for h in hs {
                 // Edges and corners are told apart by the lowest bit.
                 let keys =
@@ -474,15 +534,16 @@ impl Web<'_> {
             self.open_face(f);
         }
         let sides = self.sides(set);
-        let gone = |x: &Self, h: u32| set.contains(&x.left(h));
+        let all: IdSet = set.iter().copied().collect();
+        let gone = |x: &Self, h: u32| all.contains(&x.left(h));
         if let Way::Band = way {
             // Edges between the faces of the band go, across it or along it.
             for (_, hs) in &sides {
                 for &h in hs {
                     if self.is_live(h) && gone(self, h ^ 1) {
                         if self.next(h) == h && self.next(h ^ 1) == h ^ 1 {
-                            self.merge_faces(self.left(h), self.left(h ^ 1));
-                            self.edges[(h / 2) as usize].live = false;
+                            w.inner.extend(self.merge_faces(self.left(h), self.left(h ^ 1)));
+                            self.end_edge(h / 2);
                         } else {
                             self.contract(w, h / 2, lo);
                         }
@@ -497,17 +558,17 @@ impl Web<'_> {
         }
         // Walk around every hole with the gap on the left. The edges that end
         // there are met in the order they have around it.
-        let mut seen = vec![false; self.half.len()];
+        let mut seen = IdSet::default();
         let mut stars: Vec<Star> = Vec::new();
         for (_, hs) in &sides {
             for &first in hs {
-                if gone(self, first ^ 1) || seen[first as usize] {
+                if gone(self, first ^ 1) || seen.contains(&first) {
                     continue;
                 }
                 let mut star = Star::new();
                 let mut d = first;
                 loop {
-                    seen[d as usize] = true;
+                    seen.insert(d);
                     if self.end(d) == NONE {
                         break;
                     }
@@ -529,14 +590,16 @@ impl Web<'_> {
                 self.cut_ends(w, h / 2, lo);
                 w.faces.push(self.left(h ^ 1));
             }
-            self.faces[*f as usize].live = false;
+            self.end_face(*f);
         }
         for (_, hs) in &sides {
             for &h in hs {
                 let g = self.left(h ^ 1);
-                self.edges[(h / 2) as usize].live = false;
+                if self.edges[(h / 2) as usize].live {
+                    self.end_edge(h / 2);
+                }
                 // A ball or a ring closes by itself.
-                if !set.contains(&g) && Self::closes(&self.faces[g as usize].old.surface) {
+                if !all.contains(&g) && Self::closes(&self.faces[g as usize].old.surface) {
                     self.faces[g as usize].whole = true;
                 }
             }
@@ -545,8 +608,9 @@ impl Web<'_> {
             self.wire(&star);
         }
         // A neighbour that was held by the lost faces alone is not healed.
-        for (g, hs) in self.sides(&w.faces) {
-            if hs.is_empty() && !self.has_more(g) && !self.faces[g as usize].whole {
+        for g in self.roots(&w.faces) {
+            let p = &self.faces[g as usize];
+            if self.few_sides(g, 0).is_some() && !self.has_more(g) && !p.whole {
                 return Err(self.unhealed(g));
             }
         }
@@ -596,7 +660,7 @@ impl Web<'_> {
     /// Makes one edge of two that leave a corner where nothing else ends.
     fn join(&mut self, w: &mut Wound, h: u32, k: u32, s: f64) {
         let v = self.start(h);
-        self.verts[v as usize].live = false;
+        self.end_vert(v);
         let e = (h / 2) as usize;
         if h == k ^ 1 {
             self.edges[e].v = [NONE; 2];
@@ -624,18 +688,18 @@ impl Web<'_> {
         if seen {
             self.verts[far as usize].leave = h;
         }
-        self.edges[(k / 2) as usize].live = false;
+        self.end_edge(k / 2);
         self.edges[e].fresh = true;
         self.edges[e].born = s;
-        self.edges[e].seen = None;
+        self.edges[e].seen = (0, None);
         self.renew(w, h / 2);
     }
 
     /// Whether the faces of a wound have a boundary that goes around them. Only
     /// for faces that can be judged here, the others are checked at the end.
     fn bounded(&self, w: &Wound, s: f64) -> Result<()> {
-        let sides = self.sides(&w.all);
-        for (f, hs) in sides {
+        for f in self.roots(&w.all) {
+            let Some(hs) = self.few_sides(f, MANY_SIDES + 4 * w.stale.len()) else { continue };
             if self.has_more(f) || hs.is_empty() {
                 continue;
             }
@@ -713,9 +777,9 @@ impl Web<'_> {
                 if next_to && f == g {
                     continue;
                 }
-                self.merge_faces(f, g);
+                w.inner.extend(self.merge_faces(f, g));
                 w.faces.push(f);
-                self.verts[v as usize].live = false;
+                self.end_vert(v);
                 w.loose.extend(star.iter().map(|&h| (h, from)));
                 if !next_to {
                     for part in [i + 1..j + 1, j + 1..n + i + 1] {
@@ -760,17 +824,18 @@ impl Web<'_> {
             star.iter().map(|&h| self.edges[(h / 2) as usize].sign).collect();
         let saddle = n == 4 && is_saddle([signs[0], signs[1], signs[2], signs[3]]);
         let next = self.next_edge(w, &faces, |i| knot.normal(i, from));
-        let mut good: Vec<(Self, Wound, i8)> = Vec::new();
+        let mut good: Vec<(Trial, Wound, i8)> = Vec::new();
         for split in found.iter().copied() {
-            let mut c = self.clone();
-            let mut cw = w.clone();
-            let old = cw.stale.len();
-            c.stitch(&mut cw, v, star, &faces, split, s);
-            let mut own = Wound { stale: cw.stale[old..].to_vec(), ..Default::default() };
-            if found.len() > 1 && c.settle_at(&mut own, s).is_err() {
-                continue;
+            let before = w.length();
+            self.begin();
+            self.stitch(w, v, star, &faces, split, s);
+            let more = w.split_off(before);
+            let mut own = Wound { stale: more.stale.clone(), ..Default::default() };
+            let fits = found.len() < 2 || self.settle_at(&mut own, s).is_ok();
+            let done = self.undo();
+            if fits {
+                good.push((done, more, split.cuts.first().map_or(0, |c| c.sign)));
             }
-            good.push((c, cw, split.cuts.first().map_or(0, |c| c.sign)));
         }
         if n == 4 && (good.len() > 1 || saddle) {
             match next {
@@ -782,9 +847,9 @@ impl Web<'_> {
         if good.len() > 1 {
             return Err(DirectError::Ambiguous(self.faces[faces[0] as usize].id));
         }
-        let (c, cw, _) = good.pop().ok_or(lost)?;
-        *self = c;
-        *w = cw;
+        let (done, more, _) = good.pop().ok_or(lost)?;
+        self.redo(done);
+        w.append(more);
         Ok(())
     }
 
@@ -836,7 +901,7 @@ impl Web<'_> {
     /// Carries out a split of a corner.
     fn stitch(&mut self, w: &mut Wound, v: u32, star: &Star, faces: &[u32], split: &Split, s: f64) {
         let n = faces.len() as u8;
-        self.verts[v as usize].live = false;
+        self.end_vert(v);
         let first = self.edges.len() as u32;
         for c in &split.cuts {
             let d = c.to - c.from;
@@ -845,8 +910,8 @@ impl Web<'_> {
                 None => EdgeGeom::new(Curve::Line { o: c.from, d: Vec3::X }, 0.0, 0.0),
             };
             let e = self.add_edge(Arc::new(g), c.sign, s);
-            self.half[(2 * e + 1) as usize].face = faces[c.pair.1 as usize];
-            self.half[(2 * e) as usize].face = faces[c.pair.0 as usize];
+            self.enter(2 * e + 1, faces[c.pair.1 as usize]);
+            self.enter(2 * e, faces[c.pair.0 as usize]);
         }
         // The half edge with face `a` on its right and `b` on its left.
         let side = |a: u8, b: u8| {

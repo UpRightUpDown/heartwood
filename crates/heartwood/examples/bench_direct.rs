@@ -3,14 +3,15 @@
 //! pick the cases whose name contains one of them.
 //!
 //! Prints the median and the fastest run in microseconds, and the number of
-//! faces of the result.
+//! faces of the result. The cases of `growth` run the same edit on parts of
+//! different sizes. Their time should grow as the size does.
 
 use heartwood::Body;
 use heartwood::boolean::{subtract_all, union};
 use heartwood::direct::*;
-use heartwood::math::vec::vec3;
+use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Point, Transform, Vec3};
-use heartwood::primitives::{block_between, cylinder};
+use heartwood::primitives::{block_between, cylinder, prism, torus};
 use heartwood::topo::{FaceId, Loc};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -55,7 +56,7 @@ fn time(name: &str, mut f: impl FnMut() -> Body) {
     let mut t = Vec::new();
     let end = Instant::now() + Duration::from_millis(300);
     let mut faces = 0;
-    while t.len() < 15 || (Instant::now() < end && t.len() < 50_000) {
+    while t.len() < 5 || (Instant::now() < end && t.len() < 50_000) {
         let s = Instant::now();
         let b = black_box(f());
         t.push(s.elapsed().as_secs_f64() * 1e6);
@@ -63,6 +64,70 @@ fn time(name: &str, mut f: impl FnMut() -> Body) {
     }
     t.sort_by(f64::total_cmp);
     println!("{name:38} {:9.2} {:9.2} {faces:6}", t[t.len() / 2], t[0]);
+}
+
+/// A bar with `n` teeth of different widths, 2.5 apart.
+fn comb(n: usize) -> Body {
+    let mut p = vec![vec2(2.5 * n as f64, 0.0), vec2(2.5 * n as f64, 5.0)];
+    for i in (0..n).rev() {
+        let (x, w) = (2.5 * i as f64 + 0.25, 1.0 + 0.5 * (i * 7 % n) as f64 / n as f64);
+        p.extend([vec2(x + w, 5.0), vec2(x + w, 8.0), vec2(x, 8.0), vec2(x, 5.0)]);
+    }
+    p.extend([vec2(0.0, 5.0), vec2(0.0, 0.0)]);
+    prism(&Frame::WORLD, &p, 6.0)
+}
+
+/// A prism over a regular polygon with `n` sides.
+fn drum(n: usize) -> Body {
+    let corner = |i: usize| {
+        let a = std::f64::consts::TAU * i as f64 / n as f64;
+        let r = n as f64;
+        vec2(r * libm::cos(a), r * libm::sin(a))
+    };
+    prism(&Frame::WORLD, &(0..n).map(corner).collect::<Vec<_>>(), 10.0)
+}
+
+fn growth() {
+    for n in [8, 16, 32] {
+        let b = holes(n);
+        let is_round = |f: &(FaceId, &heartwood::topo::Face)| !f.1.surface.is_plane();
+        let walls: Vec<FaceId> = b.faces().filter(is_round).map(|f| f.0).collect();
+        let n = n * n;
+        time(&format!("growth, {n} holes, offset"), || offset_body(&b, 0.1).unwrap());
+        time(&format!("growth, {n} holes, close at once"), || {
+            offset_faces(&b, &walls.iter().map(|&f| (f, 3.5)).collect::<Vec<_>>()).unwrap()
+        });
+        let far = |i: usize| 3.5 + 3.0 * (i * 7 % n) as f64 / n as f64;
+        let list: Vec<(FaceId, f64)> = walls.iter().zip(0..).map(|(&f, i)| (f, far(i))).collect();
+        time(&format!("growth, {n} holes, close one by one"), || offset_faces(&b, &list).unwrap());
+        time(&format!("growth, {n} holes, delete all"), || delete_faces(&b, &walls).unwrap());
+        time(&format!("growth, {n} holes, shell, closed"), || shell(&b, 0.5, &[]).unwrap());
+    }
+    for n in [8, 16, 24] {
+        let b = bosses(n);
+        let above = |f: &(FaceId, &heartwood::topo::Face)| b.face_bbox(f.0).max.z > 5.5;
+        let all: Vec<FaceId> = b.faces().filter(above).map(|f| f.0).collect();
+        time(&format!("growth, {} bosses, delete all", n * n), || delete_faces(&b, &all).unwrap());
+    }
+    for n in [64, 128, 256] {
+        let b = comb(n);
+        time(&format!("growth, {n} teeth vanish"), || offset_body(&b, -0.9).unwrap());
+    }
+    for n in [128, 512, 1024] {
+        let b = drum(n);
+        let top = at(&b, 0.0, 0.0, 10.0);
+        time(&format!("growth, {n} sides, offset"), || offset_body(&b, 0.5).unwrap());
+        time(&format!("growth, {n} sides, shell, top open"), || shell(&b, 0.5, &[top]).unwrap());
+    }
+    // Rings are slow to intersect with other round faces.
+    let hole = |x: f64, z: f64| cylinder(&Frame::WORLD.at(vec3(x, 0.0, z)), 1.0, 9.0);
+    let b = subtract_all(&torus(&Frame::WORLD, 10.0, 3.0), &[hole(10.0, 0.0), hole(-10.0, 1.0)]);
+    let b = b.unwrap();
+    for d in [-0.5, -0.9, -1.0, -1.83] {
+        time(&format!("ring with two pockets, {d}"), || {
+            offset_body(&b, d).unwrap_or_else(|_| Body::new())
+        });
+    }
 }
 
 fn main() {
@@ -105,4 +170,5 @@ fn main() {
     time("225 bosses, widen one", || offset_faces(&many, &[(side, 1.0)]).unwrap());
     time("225 bosses, offset all", || offset_body(&many, 0.25).unwrap());
     time("225 bosses, shell, closed", || shell(&many, 0.5, &[]).unwrap());
+    growth();
 }

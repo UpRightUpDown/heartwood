@@ -47,7 +47,8 @@ impl Web<'_> {
         }
         let used = self.corners_in_use();
         let mut shared = Vec::new();
-        for (i, (k, off)) in self.verts.iter_mut().zip(off).enumerate() {
+        for (i, off) in off.into_iter().enumerate() {
+            let k = &mut self.verts[i];
             if k.id.is_some() && used.contains(&k.id) {
                 shared.push((i as u32, k.id));
                 k.id = VertId::NONE;
@@ -108,12 +109,12 @@ impl Web<'_> {
         }
         let region = region.grow(TOL);
         self.body.index.overlapping(self.body, &region, |f| {
-            let patch = self.find_face(f).map(|i| &self.faces[i as usize]);
-            if patch.is_some_and(|p| p.full) {
+            let patch = self.find_face(f);
+            if patch.is_some_and(|i| self.faces[i as usize].full) {
                 return;
             }
             for (i, l) in self.body.face(f).loops.iter().enumerate() {
-                if patch.is_some_and(|p| p.has_loaded(i as u32))
+                if patch.is_some_and(|p| self.has_loaded(p, i as u32))
                     || l.layout().is_some_and(|c| !c.bbox.overlaps(&region))
                 {
                     continue;
@@ -141,8 +142,8 @@ impl Web<'_> {
             let old = self.body.get_edge(link.id);
             let v = [0, 1].map(|d| match link.v[d] {
                 NONE => VertId::NONE,
-                v => match shared.iter().find(|x| x.0 == v) {
-                    Some(x) if self.is_untouched(h + 1 - d as u32) => x.1,
+                v => match shared.binary_search_by_key(&v, |x| x.0) {
+                    Ok(i) if self.is_untouched(h + 1 - d as u32) => shared[i].1,
                     _ => self.verts[v as usize].id,
                 },
             });
@@ -211,7 +212,7 @@ impl Web<'_> {
             }
             kept[r].reserve(p.old.loops.len());
             for (i, l) in p.old.loops.iter().enumerate() {
-                if !p.has_loaded(i as u32) {
+                if !self.has_loaded(f as u32, i as u32) {
                     if r == f {
                         kept[r].push(l.clone());
                     } else {

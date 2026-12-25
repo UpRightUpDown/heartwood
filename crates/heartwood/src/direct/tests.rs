@@ -1118,3 +1118,101 @@ fn free_form_faces_are_refused_or_followed() {
         }
     }
 }
+
+#[test]
+fn parts_shrink_to_nothing() {
+    let gone = |b: &Body, d: f64| assert_eq!(offset_body(b, d).unwrap_err(), DirectError::Vanishes);
+    let can = rod(0.0, 0.0, 0.0, 5.0, 4.0);
+    let top = face_at(&can, vec3(0.0, 0.0, 4.0));
+    let crate_ = boxed([0.0; 3], [9.0, 8.0, 4.0]);
+    let lid = face_at(&crate_, vec3(1.0, 1.0, 4.0));
+    for d in [-4.0, -5.0] {
+        assert_eq!(offset_faces(&can, &[(top, d)]).unwrap_err(), DirectError::Vanishes);
+        assert_eq!(offset_faces(&crate_, &[(lid, d)]).unwrap_err(), DirectError::Vanishes);
+        gone(&can, 0.5 * d);
+        gone(&crate_, 0.5 * d);
+    }
+    let ball = |x: f64| sphere(&Frame::WORLD.at(vec3(x, 0.0, 0.0)), 5.0);
+    let lens = intersect(&ball(0.0), &ball(6.0)).unwrap();
+    for d in [-2.0, -2.5, -4.9, -6.0] {
+        gone(&lens, d);
+    }
+    gone(&cone(&Frame::WORLD, 5.0, 0.0, 6.0), -3.0);
+}
+
+#[test]
+fn a_pocket_does_not_move_into_another() {
+    // The small pocket would hang in the empty space of the large one and touch
+    // nothing. Only its rim, a hole within a hole, says that this is wrong.
+    let b = subtract_all(
+        &boxed([0.0; 3], [40.0, 20.0, 12.0]),
+        &[rod(12.0, 10.0, 2.0, 8.0, 20.0), rod(30.0, 10.0, 9.0, 2.0, 20.0)],
+    )
+    .unwrap();
+    let small = [face_at(&b, vec3(32.0, 10.0, 10.0)), face_at(&b, vec3(30.0, 10.0, 9.0))];
+    let to = |x: f64| move_faces(&b, &small, &Transform::translate(vec3(x, 0.0, 0.0)));
+    expect(&to(-7.0).unwrap(), counts(&b), 9600.0 - 640.0 * PI - 12.0 * PI);
+    assert!(to(-10.0).is_err(), "the rims cross");
+    assert!(to(-18.0).is_err(), "one rim is in the other");
+}
+
+#[test]
+fn rings_out_of_centre_have_a_narrow_side() {
+    let plane = Surface::Plane(Frame::WORLD);
+    let ring = |x: f64, r: f64| {
+        EdgeGeom::new(Curve::circle(Frame::WORLD.at(vec3(x, 0.0, 0.0)), r), 0.0, 2.0 * PI)
+    };
+    let gap = |x: f64, r: f64| {
+        verify::band(&plane, true, (&ring(0.0, 10.0), true), (&ring(x, r), false)).unwrap()
+    };
+    assert!((gap(0.0, 3.0) - 7.0).abs() < 1e-12);
+    assert!((gap(5.0, 3.0) - 2.0).abs() < 1e-12);
+    assert!((gap(8.0, 3.0) + 1.0).abs() < 1e-12);
+    // The washer breaks open at the side, long before the hole is as large as it.
+    let hole = rod(5.0, 0.0, -1.0, 3.0, 6.0);
+    let b = subtract(&rod(0.0, 0.0, 0.0, 10.0, 4.0), &hole).unwrap();
+    let wall = face_at(&b, vec3(8.0, 0.0, 1.0));
+    expect(&offset_faces(&b, &[(wall, -1.9)]).unwrap(), [4, 4, 0], 4.0 * PI * (100.0 - 4.9 * 4.9));
+    assert!(offset_faces(&b, &[(wall, -2.1)]).is_err());
+}
+
+#[test]
+fn a_round_wall_closes_to_a_point_on_the_way() {
+    // The top closes at an angle of atan(3 / 10), and the end is at more.
+    everywhere(&rod(0.0, 0.0, 0.0, 3.0, 10.0), |b, k, t| {
+        let wall = face_at(b, t.point(vec3(3.0, 0.0, 5.0)));
+        let up = t.dir(Vec3::Z);
+        let base = Frame::from_z(t.point(Vec3::ZERO), up);
+        for h in [9.0, 4.0] {
+            let c = draft(b, &[wall], &base, up, crate::math::atan2(3.0, h)).unwrap();
+            expect(&c, [2, 1, 0], 3.0 * PI * h * k * k * k);
+        }
+    });
+}
+
+/// A bar with `n` teeth of different widths, 2.5 apart.
+fn comb(n: usize) -> Body {
+    let mut p = vec![vec2(2.5 * n as f64, 0.0), vec2(2.5 * n as f64, 5.0)];
+    for i in (0..n).rev() {
+        let (x, w) = (2.5 * i as f64 + 0.25, 1.0 + 0.5 * (i * 7 % n) as f64 / n as f64);
+        p.extend([vec2(x + w, 5.0), vec2(x + w, 8.0), vec2(x, 8.0), vec2(x, 5.0)]);
+    }
+    p.extend([vec2(0.0, 5.0), vec2(0.0, 0.0)]);
+    prism(&Frame::WORLD, &p, 6.0)
+}
+
+#[test]
+fn teeth_vanish_one_by_one() {
+    // The lids have so many sides that an event does not look at all of them.
+    for n in [3, 4, 12, 40] {
+        let b = comb(n);
+        let bar = |d: f64| (2.5 * n as f64 - 2.0 * d) * (5.0 - 2.0 * d) * (6.0 - 2.0 * d);
+        expect(&offset_body(&b, -0.9).unwrap(), [6, 12, 8], bar(0.9));
+        // Half of them are left.
+        let width = |i: usize| 1.0 + 0.5 * (i * 7 % n) as f64 / n as f64;
+        let left: Vec<f64> = (0..n).map(|i| width(i) - 1.25).filter(|&w| w > 0.0).collect();
+        let v = bar(0.625) + left.iter().sum::<f64>() * 3.0 * (6.0 - 1.25);
+        let k = left.len();
+        expect(&offset_body(&b, -0.625).unwrap(), [6 + 4 * k, 12 + 12 * k, 8 + 8 * k], v);
+    }
+}

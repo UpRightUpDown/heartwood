@@ -10,7 +10,7 @@
 use super::heal::Wound;
 use super::solve::{FIT, Flaw, NEAR, SHORT, SLANT};
 use super::verify::{band, one_region};
-use super::web::{NONE, Patch, Web};
+use super::web::{IdSet, NONE, Patch, Sides, Web};
 use super::{DirectError, Result};
 use crate::geom::{Curve, Surface};
 use crate::intersect::curve_surface;
@@ -18,6 +18,8 @@ use crate::math::poly::Zeros;
 use crate::math::{Aabb, Point};
 use crate::topo::EdgeGeom;
 use smallvec::SmallVec;
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 /// An edit with more separate events than this, and one more for each face, is
@@ -26,10 +28,8 @@ const ROUNDS: usize = 200;
 /// How far to go on after an event, as a part of what is left of the edit.
 const AHEAD: f64 = 0.01;
 
-/// Whether a place between two others is known as well as it has to be.
-fn is_narrow(t: &(f64, f64)) -> bool {
-    t.1 - t.0 < 1e-12
-}
+/// A place between two others that are closer than this is known well.
+const NARROW: f64 = 1e-12;
 
 /// The outline of a face, all loops together.
 struct Outline {
@@ -42,6 +42,151 @@ struct Outline {
     size: f64,
 }
 
+/// A face that shrank to nothing on the way, while surfaces turned.
+///
+/// The faces that were around it meet in new corners then, and these lie on one
+/// side of its surface. When surfaces only shift, it stays that way. When they
+/// turn, the corners can come through to the other side again before the end,
+/// where the face ought to cut them off.
+pub(super) struct Shrunk {
+    face: u32,
+    around: Sides,
+    /// The sign of the distance of the new corners.
+    side: f64,
+    /// Corners of the same faces that lay on the other side all the time.
+    other: Sides,
+}
+
+/// Faces with more sides than this are not searched for corners.
+const MANY: usize = 64;
+
+/// Something that is not sound at the end of the edit.
+#[derive(Clone, Copy)]
+enum Trouble {
+    Edge(u32, Flaw),
+    /// A face between two rings, given by their half edges.
+    Band(u32, [u32; 2]),
+}
+
+/// Where something was still sound, and where it was not any more.
+#[derive(Clone, Copy)]
+struct Entry {
+    lo: f64,
+    hi: f64,
+    what: Trouble,
+    /// The edge or the face has the same number until it changes, and then this
+    /// entry is out of date.
+    ticket: u32,
+}
+
+/// An entry that comes the sooner the smaller its number is.
+struct By(f64, Entry);
+
+impl Ord for By {
+    fn cmp(&self, o: &By) -> Ordering {
+        o.0.total_cmp(&self.0).then(o.1.ticket.cmp(&self.1.ticket))
+    }
+}
+impl PartialOrd for By {
+    fn partial_cmp(&self, o: &By) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for By {
+    fn eq(&self, o: &By) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+impl Eq for By {}
+
+/// Everything that fails somewhere on the way. An event only touches what is near
+/// it, so the rest stays here from one event to the next.
+#[derive(Default)]
+struct Agenda {
+    /// What fails at a place that is not known well, by the start of the range.
+    rough: BinaryHeap<By>,
+    /// What fails at a known place, by that place.
+    sharp: BinaryHeap<By>,
+    tickets: u32,
+}
+
+/// What fails first, and all that fails together with it.
+struct Group {
+    entries: Vec<Entry>,
+    /// Everything is sound here.
+    lo: f64,
+    last: f64,
+    /// Nothing else fails before this place.
+    next: f64,
+}
+
+impl Agenda {
+    fn add(&mut self, w: &mut Web, lo: f64, hi: f64, what: Trouble) {
+        self.tickets += 1;
+        let ticket = self.tickets;
+        match what {
+            Trouble::Edge(e, _) => w.edges[e as usize].ticket = ticket,
+            Trouble::Band(f, _) => w.faces[f as usize].ticket = ticket,
+        }
+        self.put(Entry { lo, hi, what, ticket });
+    }
+
+    fn put(&mut self, x: Entry) {
+        if x.hi - x.lo < NARROW {
+            self.sharp.push(By(x.hi, x));
+        } else {
+            self.rough.push(By(x.lo, x));
+        }
+    }
+
+    /// The entry on top of a heap, after those that are out of date are gone.
+    fn top<'a>(heap: &'a mut BinaryHeap<By>, w: &Web) -> Option<&'a Entry> {
+        while heap.peek().is_some_and(|x| !w.is_due(&x.1)) {
+            heap.pop();
+        }
+        heap.peek().map(|x| &x.1)
+    }
+
+    /// Closes in on the first place where something fails and takes out all that
+    /// fails up to `slack` later. Of the rest it is enough to know that it comes
+    /// clearly later.
+    fn first(&mut self, w: &Web, slack: f64) -> Option<Group> {
+        let mut first: f64 = 1.0;
+        loop {
+            first = Self::top(&mut self.sharp, w).map_or(first, |x| first.min(x.hi));
+            let Some(&(mut x)) = Self::top(&mut self.rough, w) else { break };
+            first = first.min(x.hi);
+            let last = first + slack;
+            if x.lo > last + 2.0 * AHEAD * (1.0 - last).max(0.0) {
+                break;
+            }
+            self.rough.pop();
+            let m = 0.5 * (x.lo + x.hi);
+            if w.is_sound(&x, m) {
+                x.lo = m;
+            } else {
+                x.hi = m;
+            }
+            self.put(x);
+        }
+        let first = Self::top(&mut self.sharp, w)?.hi;
+        let mut out = Group { entries: Vec::new(), lo: 1.0, last: first, next: 1.0 };
+        while let Some(&x) = Self::top(&mut self.sharp, w) {
+            if x.hi > first + slack {
+                out.next = x.hi;
+                break;
+            }
+            self.sharp.pop();
+            (out.lo, out.last) = (out.lo.min(x.lo), x.hi);
+            out.entries.push(x);
+        }
+        if let Some(x) = Self::top(&mut self.rough, w) {
+            out.next = out.next.min(x.lo);
+        }
+        Some(out)
+    }
+}
+
 impl Web<'_> {
     /// Places everything at the end of the edit.
     pub fn settle(&mut self) -> Result<()> {
@@ -49,68 +194,78 @@ impl Web<'_> {
         // away without anyone noticing.
         for f in 0..self.faces.len() {
             if self.faces[f].old.loops.is_empty() && self.surf(f as u32, 1.0).is_none() {
-                self.faces[f].live = false;
+                self.end_face(f as u32);
             }
         }
+        // Edges that vanish together stop being sound at slightly different
+        // places, because they are given up a little before the end.
+        let near = |f: &Patch| match f.old.fins().next() {
+            Some(x) => self.body.edge(x.edge).geom.mid(),
+            None => f.old.surface.frame().o,
+        };
+        let reach = self.faces.iter().map(|f| f.change.reach(near(f), 1.0));
+        let reach = reach.fold(0.0, f64::max);
+        let slack = (4.0 * SHORT / reach.max(1e-3)).max(1e-9);
+        self.turns = self.faces.iter().any(|f| f.change.turns() > 0.0);
+        let mut agenda = Agenda::default();
         let mut now = 0.0;
         for _ in 0..ROUNDS + self.faces.len() {
-            let bad = self.solve(now);
-            let mut folded = self.folded();
-            folded.retain(|x| bad.iter().all(|b| b.0 != x.1 / 2 && b.0 != x.2 / 2));
-            if bad.is_empty() && folded.is_empty() {
+            for (e, flaw, s) in self.solve(now) {
+                agenda.add(self, now, s, Trouble::Edge(e, flaw));
+            }
+            for (f, rings) in self.folded() {
+                agenda.add(self, now, 1.0, Trouble::Band(f, rings));
+            }
+            let Some(Group { entries, lo, last, next }) = agenda.first(self, slack) else {
                 let empty = |f: &u32| self.faces[*f as usize].live && self.surf(*f, 1.0).is_none();
                 if let Some(f) = (0..self.faces.len() as u32).find(empty) {
                     return Err(DirectError::Torn(self.faces[f as usize].id));
                 }
+                self.stays_gone()?;
                 return self.stays_on_side();
-            }
-            // Edges that vanish together stop being sound at slightly different
-            // places, because they are given up a little before the end.
-            let near = |f: &Patch| match f.old.fins().next() {
-                Some(x) => self.body.edge(x.edge).geom.mid(),
-                None => f.old.surface.frame().o,
             };
-            let reach = self.faces.iter().map(|f| f.change.reach(near(f), 1.0));
-            let reach = reach.fold(0.0, f64::max);
-            let slack = (4.0 * SHORT / reach.max(1e-3)).max(1e-9);
-            let mut times: Vec<(f64, f64)> =
-                bad.iter().map(|b| self.edges[b.0 as usize].fail.unwrap_or((now, 1.0))).collect();
-            times.resize(bad.len() + folded.len(), (now, 1.0));
-            self.narrow(&mut times, slack, |w, i, s| match bad.get(i) {
-                Some(b) => w.whole_edge_at(b.0, s).is_ok(),
-                None => {
-                    let (f, h, k) = folded[i - bad.len()];
-                    !w.is_folded(f, h, k, s)
-                }
-            });
-            for (b, t) in bad.iter().zip(&times) {
-                self.edges[b.0 as usize].fail = Some(*t);
-            }
-            let first = times.iter().fold(1.0, |a: f64, t| a.min(t.1));
-            let last =
-                times.iter().map(|t| t.1).filter(|&t| t <= first + slack).fold(first, f64::max);
-            let later = times.iter().filter(|t| t.1 > last);
-            let next = later.map(|t| if is_narrow(t) { t.1 } else { t.0 }).fold(1.0, f64::min);
-            let lo = times.iter().map(|t| t.0).fold(1.0, f64::min).max(now);
             let s = if last >= 1.0 - slack {
                 1.0
             } else {
                 last + (AHEAD * (1.0 - last)).min(0.5 * (next - last))
             };
-            let mut now_edges = Vec::new();
-            let mut now_faces = Vec::new();
-            for (i, t) in times.iter().enumerate() {
-                if t.1 > last {
-                    continue;
-                }
-                match bad.get(i) {
-                    Some(b) => now_edges.push(*b),
-                    None => now_faces.push(folded[i - bad.len()].0),
+            let mut edges = Vec::new();
+            let mut faces = Vec::new();
+            for x in &entries {
+                match x.what {
+                    Trouble::Edge(e, flaw) => edges.push((e, flaw)),
+                    Trouble::Band(f, _) => faces.push(f),
                 }
             }
-            now = self.event_near(&now_edges, &now_faces, lo, last, s)?;
+            edges.sort_unstable_by_key(|x| x.0);
+            faces.sort_unstable();
+            now = self.event_near(&edges, &faces, lo.max(now), last, s)?;
+            // What the event left as it was has to wait for the next one.
+            entries.into_iter().filter(|x| self.is_due(x)).for_each(|x| agenda.put(x));
         }
         Err(DirectError::TooManySteps)
+    }
+
+    /// Whether an entry is about something that is still there as it was.
+    fn is_due(&self, x: &Entry) -> bool {
+        match x.what {
+            Trouble::Edge(e, _) => {
+                self.edges[e as usize].live && self.edges[e as usize].ticket == x.ticket
+            }
+            Trouble::Band(f, rings) => {
+                let p = &self.faces[f as usize];
+                p.live
+                    && p.ticket == x.ticket
+                    && rings.iter().all(|&h| self.is_live(h) && self.is_placed(h / 2))
+            }
+        }
+    }
+
+    fn is_sound(&self, x: &Entry, s: f64) -> bool {
+        match x.what {
+            Trouble::Edge(e, _) => self.whole_edge_at(e, s).is_ok(),
+            Trouble::Band(f, [h, k]) => !self.is_folded(f, h, k, s),
+        }
     }
 
     /// Deals with everything that disappears between `lo` and `last`, and goes
@@ -128,20 +283,21 @@ impl Web<'_> {
         if !bad.iter().any(|b| self.crosses_over(b.0)) {
             return self.event(bad, folded, lo, s).map(|_| s);
         }
-        let old = self.clone();
-        let first = self.event(bad, folded, lo, s);
-        for part in [0.03, 0.001] {
-            let s = last + part * (s - last);
-            let mut c = old.clone();
-            if first.is_ok() {
-                break;
-            }
-            if c.event(bad, folded, lo, s).is_ok() {
-                *self = c;
-                return Ok(s);
+        let mut why = None;
+        for s in [s, last + 0.03 * (s - last), last + 0.001 * (s - last)] {
+            self.begin();
+            match self.event(bad, folded, lo, s) {
+                Ok(()) => {
+                    self.keep();
+                    return Ok(s);
+                }
+                Err(e) => {
+                    self.undo();
+                    why = why.or(Some(e));
+                }
             }
         }
-        first.map(|_| s)
+        Err(why.expect("three tries"))
     }
 
     /// Whether an edge without length is the place where two edges cross.
@@ -159,38 +315,6 @@ impl Web<'_> {
             }
         });
         super::heal::is_saddle([a[0], a[1], b[0], b[1]])
-    }
-
-    /// Closes in on the last place where each of several things is sound and the
-    /// first where it is not. Only the earliest have to be known well. For the
-    /// others it is enough that they come clearly later.
-    fn narrow(
-        &self,
-        times: &mut [(f64, f64)],
-        slack: f64,
-        good: impl Fn(&Self, usize, f64) -> bool,
-    ) {
-        let mut first = times.iter().fold(1.0, |a: f64, t| a.min(t.1));
-        loop {
-            let mut again = false;
-            for (i, t) in times.iter_mut().enumerate() {
-                let last = first + slack;
-                if is_narrow(t) || t.0 > last + 2.0 * AHEAD * (1.0 - last).max(0.0) {
-                    continue;
-                }
-                let m = 0.5 * (t.0 + t.1);
-                if good(self, i, m) {
-                    t.0 = m;
-                } else {
-                    t.1 = m;
-                    first = first.min(m);
-                }
-                again = true;
-            }
-            if !again {
-                return;
-            }
-        }
     }
 
     /// Makes sure that no edge went through the third face of its corners. An
@@ -253,35 +377,29 @@ impl Web<'_> {
         Ok(())
     }
 
-    /// Faces between two rings that have passed each other at the end.
-    fn folded(&mut self) -> Vec<(u32, u32, u32)> {
-        for f in 0..self.faces.len() as u32 {
-            let p = &self.faces[f as usize];
-            if p.live && p.old.loops.len() == 2 && p.old.loops.iter().all(|l| l.len() == 1) {
+    /// Faces between two rings that have passed each other at the end, with these
+    /// rings. Only looks at faces that changed since the last time.
+    fn folded(&mut self) -> Vec<(u32, [u32; 2])> {
+        let mut all = std::mem::take(&mut self.changed);
+        all.retain(|&f| (f as usize) < self.faces.len());
+        let mut out = Vec::new();
+        for f in self.roots(&all) {
+            let old = self.faces[f as usize].old;
+            if old.loops.len() == 2 && old.loops.iter().all(|l| l.len() == 1) {
                 self.load_loops(f);
             }
-        }
-        let mut rings = vec![(0, [NONE; 2]); self.faces.len()];
-        for h in 0..self.half.len() as u32 {
-            if self.is_live(h) {
-                let (n, r) = &mut rings[self.left(h) as usize];
-                if *n < 2 && self.next(h) == h {
-                    r[*n] = h;
-                }
-                *n += 1;
-            }
-        }
-        let mut out = Vec::new();
-        for (f, (n, [h, k])) in rings.into_iter().enumerate() {
-            let f = f as u32;
-            if n == 2
-                && h != NONE
-                && k != NONE
-                && (self.edges[(h / 2) as usize].dirty || self.edges[(k / 2) as usize].dirty)
+            self.faces[f as usize].ticket = 0;
+            let sides = self.few_sides(f, 2);
+            let Some(&[h, k]) = sides.as_deref() else { continue };
+            let edges = [h / 2, k / 2];
+            if self.next(h) == h
+                && self.next(k) == k
                 && !self.has_more(f)
+                && edges.iter().any(|&e| self.edges[e as usize].dirty)
+                && edges.iter().all(|&e| self.is_placed(e))
                 && self.is_folded(f, h, k, 1.0)
             {
-                out.push((f, h, k));
+                out.push((f, [h, k]));
             }
         }
         out
@@ -307,26 +425,46 @@ impl Web<'_> {
 
     /// Deals with everything that disappears between `lo` and `s`.
     fn event(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64, s: f64) -> Result<()> {
-        let before = self.count();
-        let mut w = Wound::default();
+        let gone = self.gone;
         // What was seen before an earlier event is out of date.
-        self.edges.iter_mut().for_each(|e| e.seen = None);
+        self.event += 1;
+        let mut w = Wound::default();
         w.faces.extend(folded);
         let mut faces: Vec<u32> = folded.to_vec();
         for &(e, _) in bad {
             faces.extend([self.left(2 * e), self.left(2 * e + 1)]);
         }
-        let sides = self.sides(&faces);
-        for (_, hs) in &sides {
-            for &h in hs {
-                self.edges[(h / 2) as usize].seen = self.geom_at(h / 2, lo);
+        // A face with many more sides than there are edges in this event does not
+        // close in it.
+        let most = 8 + 4 * bad.len();
+        let few = |f: u32| self.few_sides(f, most).map(|hs| (f, hs));
+        let sides: Vec<(u32, Sides)> = self.roots(&faces).into_iter().filter_map(few).collect();
+        let mut before: Vec<(u32, Sides)> = Vec::new();
+        for (f, hs) in sides.iter().take(if self.turns { sides.len() } else { 0 }) {
+            hs.iter().for_each(|h| self.load_half(h ^ 1));
+            before.push((*f, hs.iter().map(|h| self.left(h ^ 1)).collect()));
+        }
+        let corners = self.verts.len() as u32;
+        let mut look: Vec<u32> = bad.iter().map(|b| b.0).collect();
+        look.extend(sides.iter().flat_map(|x| &x.1).map(|h| h / 2));
+        // On a face with many sides only those close by can come loose.
+        for h in bad.iter().flat_map(|b| [2 * b.0, 2 * b.0 + 1]) {
+            let (mut on, mut back) = (h, h);
+            for _ in 0..4 {
+                (on, back) = (self.next(on), self.prev(back));
+                look.extend([on / 2, back / 2]);
             }
+        }
+        look.sort_unstable();
+        look.dedup();
+        for e in look {
+            self.edges[e as usize].seen = (self.event, self.geom_at(e, lo));
         }
         // Edges that have no length left.
         let mut zero: Vec<u32> = Vec::new();
         for &(e, flaw) in bad {
             let link = &self.edges[e as usize];
-            let Some(g) = &link.seen else {
+            let Some(g) = self.seen(e) else {
                 // At `lo` it is about to become too short, and by rounding it can
                 // be so already.
                 if flaw == Flaw::Short
@@ -343,7 +481,8 @@ impl Web<'_> {
                 zero.push(e);
             }
         }
-        let is_zero = |h: u32| zero.contains(&(h / 2));
+        let is_zero = |h: u32| zero.binary_search(&(h / 2)).is_ok();
+        let bands: IdSet = folded.iter().copied().collect();
         // Bands and strips that have no width left.
         let mut risers: Vec<u32> = Vec::new();
         // Balls and rings that lost their outline, and the faces beyond it.
@@ -363,8 +502,7 @@ impl Web<'_> {
             }
             if let [h, k] = long[..]
                 && h != k ^ 1
-                && let [Some(a), Some(b)] =
-                    [h, k].map(|h| self.edges[(h / 2) as usize].seen.clone())
+                && let [Some(a), Some(b)] = [h, k].map(|h| self.seen(h / 2).cloned())
                 && super::heal::close_by(&a, &b)
             {
                 self.open_face(*f);
@@ -373,7 +511,7 @@ impl Web<'_> {
                 if g != q && self.surf(*f, s).is_some() && same(lo, NEAR) && !same(s, crate::TOL) {
                     risers.push(*f);
                 }
-            } else if folded.contains(f) {
+            } else if bands.contains(f) {
                 return Err(DirectError::Torn(self.faces[*f as usize].id));
             }
         }
@@ -384,13 +522,13 @@ impl Web<'_> {
             }
         }
         for &(e, _) in bad {
-            if !self.edges[e as usize].live || zero.contains(&e) {
+            if !self.edges[e as usize].live || zero.binary_search(&e).is_ok() {
                 continue;
             }
             let [f, g] = [2 * e, 2 * e + 1].map(|h| self.left(h));
             w.faces.extend([f, g]);
             if s == 1.0 && f != g && self.same_place(f, g, e, s) {
-                self.merge_faces(f, g);
+                w.inner.extend(self.merge_faces(f, g));
             }
             // Corners whose faces no longer meet in a point are split.
             for h in [2 * e, 2 * e + 1] {
@@ -415,10 +553,11 @@ impl Web<'_> {
             }
             // Nothing else would notice that it shrinks away later on.
             if self.surf(f, 1.0).is_none() {
-                self.faces[f as usize].live = false;
+                self.end_face(f);
             }
         }
-        if w.stale.is_empty() && self.count() == before {
+        self.changed.extend(&w.all);
+        if w.stale.is_empty() && self.gone == gone {
             // Nothing came loose, so nothing will be better the next time.
             return Err(match bad.first() {
                 Some(&(e, flaw)) => self.refusal(e, flaw),
@@ -426,7 +565,61 @@ impl Web<'_> {
             });
         }
         // Corners that nobody took apart are where they were.
-        self.settle_at(&mut w, s)
+        self.settle_at(&mut w, s)?;
+        for (f, around) in before {
+            let p = &self.faces[f as usize];
+            if !p.live && p.into == f {
+                self.shrunk.extend(self.shrunk(f, around, corners, s));
+            }
+        }
+        Ok(())
+    }
+
+    /// The distance of all corners in which two of some faces meet from the
+    /// surface of another one at `s`.
+    fn corners_from(&self, f: u32, around: &[u32], s: f64) -> Vec<(u32, f64)> {
+        let Some(surf) = self.surf(f, s) else { return Vec::new() };
+        let around = self.roots(around);
+        let mut seen = IdSet::default();
+        let mut out = Vec::new();
+        for &g in &around {
+            for h in self.few_sides(g, MANY).unwrap_or_default() {
+                let v = self.start(h);
+                if v == NONE || !self.verts[v as usize].moved || !seen.insert(v) {
+                    continue;
+                }
+                let star = self.star(v);
+                let meet = around.iter().filter(|&&g| star.iter().any(|&h| self.left(h) == g));
+                if meet.count() > 1
+                    && let Some(p) = self.vertex_at(v, s)
+                {
+                    out.push((v, surf.dist(p)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Corners from number `new` on were made when the face went.
+    fn shrunk(&self, f: u32, around: Sides, new: u32, s: f64) -> Option<Shrunk> {
+        let all = self.corners_from(f, &around, s);
+        let far = |a: &f64, b: &f64| a.abs().total_cmp(&b.abs());
+        let side = all.iter().filter(|x| x.0 >= new).map(|x| x.1).max_by(far)?;
+        let side = if side.abs() > FIT { side.signum() } else { return None };
+        let other = all.iter().filter(|x| x.1 * side < 0.0).map(|x| x.0).collect();
+        Some(Shrunk { face: f, around, side, other })
+    }
+
+    /// Makes sure that no face that is gone has a place again at the end. It does
+    /// not come back, and the body would lack a face without a word about it.
+    fn stays_gone(&self) -> Result<()> {
+        for x in &self.shrunk {
+            let all = self.corners_from(x.face, &x.around, 1.0);
+            if all.iter().any(|(v, d)| d * x.side < -SHORT && !x.other.contains(v)) {
+                return Err(DirectError::Returns(self.faces[x.face as usize].id));
+            }
+        }
+        Ok(())
     }
 
     /// How far the ends of an edge can be off along the edge. Where a surface
@@ -478,15 +671,6 @@ impl Web<'_> {
     /// Where an end of an edge is at `s`, `None` for the ends of a ring as well.
     fn end_at(&self, v: u32, s: f64) -> Option<Point> {
         if v == NONE { None } else { self.vertex_at(v, s) }
-    }
-
-    /// The number of faces, edges and corners.
-    fn count(&self) -> [usize; 3] {
-        [
-            self.faces.iter().filter(|f| f.live).count(),
-            self.edges.iter().filter(|e| e.live).count(),
-            self.verts.iter().filter(|v| v.live).count(),
-        ]
     }
 
     /// Whether a face whose boundary shrinks to a point is the inside of it, and
@@ -547,15 +731,8 @@ impl Web<'_> {
 
     /// The side of a step that has gone from up to down has its outside on the
     /// other side. Returns the edges without length that stay because of this.
-    fn turn_over(
-        &mut self,
-        w: &mut Wound,
-        risers: &[u32],
-        zero: &[u32],
-        lo: f64,
-        s: f64,
-    ) -> Vec<u32> {
-        let mut kept = Vec::new();
+    fn turn_over(&mut self, w: &mut Wound, risers: &[u32], zero: &[u32], lo: f64, s: f64) -> IdSet {
+        let mut kept = IdSet::default();
         if risers.is_empty() || s == 1.0 {
             return kept;
         }
@@ -568,11 +745,9 @@ impl Web<'_> {
                 if link.sign.abs() == 1 {
                     link.sign = -link.sign;
                 }
-                if zero.contains(&e) && !kept.contains(&e) {
-                    kept.push(e);
-                    if link.sign.abs() == 1 {
-                        link.sign = -link.sign;
-                    }
+                let stays = zero.binary_search(&e).is_ok() && kept.insert(e);
+                if stays && link.sign.abs() == 1 {
+                    link.sign = -link.sign;
                 }
                 link.fresh = true;
                 link.born = s;

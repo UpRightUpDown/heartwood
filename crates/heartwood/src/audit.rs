@@ -572,6 +572,12 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
         points.push((p, 0.3 * off));
     }
     points.extend((0..64).map(|_| (random_in(&around, &mut r), 1e-5 * size)));
+    // A ring whose pipe is thicker than its hole runs through itself, and winds
+    // twice around its middle. That place can be too small to be hit by chance.
+    points.extend(body.faces().filter_map(|(_, f)| match &f.surface {
+        Surface::Torus { f, major, minor } if minor > major => Some((f.o, 1e-5 * size)),
+        _ => None,
+    }));
     first_failure(ids.len(), &points, |p, room| {
         if is_clear(body, p, room) {
             let w = winding_to(body, body.faces().map(|f| f.1), p, COARSE);
@@ -895,6 +901,21 @@ mod tests {
         let mut r = Rng::new(0);
         assert_eq!(r.next_u64(), 0xE220_A839_7B1D_CDAF);
         assert_eq!(r.next_u64(), 0x6E78_9E6A_A1B9_65F4);
+    }
+
+    /// The volume of such a ring counts the lens in its middle twice.
+    #[test]
+    fn a_ring_does_not_run_through_itself() {
+        let ring = |minor: f64| {
+            let mut b = Body::new();
+            let surface = Surface::Torus { f: Frame::WORLD, major: 10.0, minor };
+            b.add_face(Face::new(surface, true, []));
+            b
+        };
+        assert_eq!(audit_body(&ring(9.9)), Ok(()));
+        for minor in [10.01, 11.0, 30.0] {
+            assert!(matches!(audit_body(&ring(minor)), Err(AuditFailure::Winding { .. })));
+        }
     }
 
     /// A wedge that stands in the inner corner of an L touches it along an edge.

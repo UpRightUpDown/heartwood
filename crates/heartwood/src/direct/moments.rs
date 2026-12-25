@@ -28,12 +28,13 @@
 //! Not looked at are rings, edges with a torus next to them or at their ends,
 //! and edges where no plane takes part. For these the end is all there is, as it
 //! is for edges where two faces pass smoothly into each other. The solver still
-//! follows a corner that goes far. So what can go unseen there is an edge that
-//! loses its length and gets it back, and a corner that is gone for less than one
-//! step of the solver.
+//! follows a corner that goes far, and a point of every ring. So what can go
+//! unseen there is an edge that loses its length and gets it back, and a corner or
+//! a ring that is gone for less than one step of the solver.
 
 use super::solve::Flaw;
 use super::web::{NONE, Web};
+use crate::TOL;
 use crate::geom::Surface;
 use crate::math::poly::{MAX_DEGREE, nodes, roots_from_values, turning_points};
 use crate::math::{Point, Vec3};
@@ -186,7 +187,7 @@ fn miss(q: &Forms, line: [usize; 2]) -> Option<(f64, f64)> {
     let (ag, ce, af, be) = (a * g, c * e, a * f, b * e);
     let (k, l) = (ag - ce, 4.0 * (af - be) * (bg - cf));
     let size = |x: f64, y: f64| x.abs() + y.abs();
-    Some((k * k - l, size(ag, ce).powi(2) + 4.0 * size(af, be) * size(bg, cf)))
+    Some((k * k - l, crate::math::powi(size(ag, ce), 2) + 4.0 * size(af, be) * size(bg, cf)))
 }
 
 /// A conic `x . m x = 0` in a plane, for `x = (u, v, 1)`: the symmetric matrix
@@ -336,6 +337,38 @@ fn add_roots(
 }
 
 impl Web<'_> {
+    /// Whether the corners of an edge between flat faces move by less than half of
+    /// its length each, however they get to the end. Most edges of a part are long
+    /// and turn by a small angle, and then nothing else has to be looked at.
+    ///
+    /// The corner of three planes with the normals `N` moves by `N^-1 r`, where `r`
+    /// has the distances of the planes from its old place. The inverse is at most
+    /// `sqrt(3) / det N`, and the determinant falls by no more than the normals
+    /// move.
+    fn stays_long(&self, beside: [u32; 2], last: &[u32], ends: [u32; 2], from: f64) -> bool {
+        let [Some(p), Some(q)] = ends.map(|v| self.vertex_at(v, from)) else { return false };
+        let half = 0.5 * p.dist(q) - TOL;
+        let moved = |v: &u32| self.verts[*v as usize].moved;
+        let ends = ends.iter().zip([p, q]).filter(|x| moved(x.0));
+        // Both corners can be on the same third face.
+        ends.zip([0, last.len().saturating_sub(1)]).all(|((_, p), i)| {
+            let third = last[i];
+            let around = [beside[0], beside[1], third].map(|f| &self.faces[f as usize]);
+            let turn: f64 = around.iter().map(|x| x.change.turns()).sum();
+            let far = around.map(|x| x.change.reach(p, 0.0));
+            let far = (far[0] * far[0] + far[1] * far[1] + far[2] * far[2]).sqrt();
+            let [Some(a), Some(b), Some(c)] =
+                [beside[0], beside[1], third].map(|f| Some(self.surf(f, from)?.frame().z))
+            else {
+                return false;
+            };
+            // A point on an arc is no farther away than 1.1 times the chord to its
+            // end, as long as the arc is shorter than 1.5 radii.
+            let det = a.dot(b.cross(c)).abs() - turn;
+            turn < 1.5 && 1.1 * 3f64.sqrt() * far < half * det
+        })
+    }
+
     /// A place after `from` where an edge is gone that is sound at the end, and
     /// why. The way back to the first such place starts there.
     pub fn gone_between(&self, e: u32, from: f64) -> Option<(f64, Flaw)> {
@@ -367,7 +400,10 @@ impl Web<'_> {
             return None;
         }
         let from = from.max(link.born);
-        let (o, unit) = (link.base.mid(), link.base.bbox.diagonal().max(crate::TOL));
+        if !round && self.stays_long(beside, &last, ends, from) {
+            return None;
+        }
+        let (o, unit) = (link.base.mid(), link.base.bbox.diagonal().max(TOL));
         let form = |f: u32, s: f64| Form::of(&*self.surf(f, s)?, o, unit);
         let all = |last: &[u32], s: f64| -> Option<Forms> {
             beside.iter().chain(last).map(|&f| form(f, s)).collect()

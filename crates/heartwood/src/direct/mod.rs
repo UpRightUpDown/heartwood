@@ -15,7 +15,10 @@
 //! Only what can be seen of a face moves, and only the faces around it are
 //! carried on. A part of an earlier shape that is hidden inside the body, or was
 //! cut away, does not come back. A pocket whose floor is pushed out past the top
-//! becomes a boss.
+//! becomes a boss, and a boss whose top is pushed in past the face it stands on
+//! becomes a pocket. That needs a flat face. On a round one the walls do not reach
+//! the face any more on all sides, and the edit is refused, or it cuts a flat when
+//! the walls are gone before that.
 //!
 //! Offsets and shells keep their edges sharp: every face moves by the distance,
 //! and its neighbours meet it again. That is not the set of all points at a
@@ -31,6 +34,7 @@ mod change;
 mod commit;
 mod events;
 mod heal;
+mod kept;
 mod moments;
 mod shell;
 mod solve;
@@ -74,6 +78,9 @@ pub enum DirectError {
     Torn(FaceId),
     /// The neighbours of this face do not close the gap it leaves.
     Unhealed(FaceId),
+    /// This face shrinks to nothing on the way, but the new surfaces have a place
+    /// for it again at the end. Several smaller turns can work.
+    Returns(FaceId),
     /// There is more than one way to close the gap this face leaves.
     Ambiguous(FaceId),
     /// The hollow has no clear opening at this face.
@@ -113,6 +120,9 @@ impl std::fmt::Display for DirectError {
             DirectError::Torn(a) => write!(f, "the boundary of face {} would fall apart", a.0),
             DirectError::Unhealed(a) => {
                 write!(f, "the faces around face {} do not close the gap it leaves", a.0)
+            }
+            DirectError::Returns(a) => {
+                write!(f, "face {} would shrink to nothing and come back", a.0)
             }
             DirectError::Ambiguous(a) => {
                 write!(f, "there is more than one way to close the gap of face {}", a.0)
@@ -292,9 +302,9 @@ pub fn delete_faces(body: &Body, faces: &[FaceId]) -> Result<Body> {
     w.survey();
     let set: Vec<u32> = (0..faces.len() as u32).collect();
     for part in w.islands(&set) {
-        w = w.healed(&part, 1.0, 1.0)?.0;
+        w.heal(&part, 1.0, 1.0)?;
     }
-    if let Some(&(e, flaw)) = w.solve(1.0).first() {
+    if let Some(&(e, flaw, _)) = w.solve(1.0).first() {
         return Err(w.refusal(e, flaw));
     }
     finish(body, &mut w)

@@ -11,7 +11,6 @@ use crate::TOL;
 use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface};
-use crate::mass::face_mass;
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Frame, Point, Vec3, angle_diff, atan2, sin_cos};
 use crate::topo::{
@@ -92,8 +91,10 @@ pub(super) enum Fault {
     Nothing,
 }
 
-/// With more loops than this a face gets a tree over them.
+/// With more loops or edges than this a face gets trees over them.
 const MANY: usize = 16;
+/// So many questions about a face cost less than its trees.
+const FEW: u32 = 4;
 
 /// How far from the edges of a face a point has to be to count as inside.
 const CLEAR: f64 = 6.0 * TOL;
@@ -103,15 +104,41 @@ struct Look<'a> {
     face: &'a Face,
     bbox: Aabb,
     touched: Option<&'a Touched>,
-    /// For a face with many loops that is asked about more than once or twice.
-    tree: OnceCell<Bvh>,
+    /// For a face that is asked about more than a few times.
+    loops: OnceCell<Bvh>,
+    fins: OnceCell<(Vec<Fin>, Bvh)>,
     asked: Cell<u32>,
 }
 
 impl<'a> Look<'a> {
     fn new(b: &'a Body, id: FaceId, touched: Option<&'a Touched>) -> Look<'a> {
-        let (tree, asked) = (OnceCell::new(), Cell::new(0));
-        Look { id, face: b.face(id), bbox: b.face_bbox(id), touched, tree, asked }
+        Look {
+            id,
+            face: b.face(id),
+            bbox: b.face_bbox(id),
+            touched,
+            loops: OnceCell::new(),
+            fins: OnceCell::new(),
+            asked: Cell::new(0),
+        }
+    }
+
+    /// A tree over the edges of a large face that is asked about often. The lid of
+    /// a prism is compared with every side, and each time that has to cost as much
+    /// as the side has edges, not as much as the lid has.
+    fn tree(&self, b: &Body) -> Option<&(Vec<Fin>, Bvh)> {
+        if size(self.face) <= MANY {
+            return None;
+        }
+        self.asked.set(self.asked.get() + 1);
+        (self.asked.get() > FEW).then(|| {
+            self.fins.get_or_init(|| {
+                let fins: Vec<Fin> = self.face.fins().collect();
+                let bbox = |x: &Fin| b.edge(x.edge).geom.bbox;
+                let tree = Bvh::new(fins.iter().zip(0..).map(|(x, i)| (bbox(x), i)).collect());
+                (fins, tree)
+            })
+        })
     }
 
     /// Whether a point of the surface is inside the face, clear of its edges.
@@ -175,8 +202,8 @@ impl<'a> Look<'a> {
             return;
         }
         self.asked.set(self.asked.get() + 1);
-        if self.asked.get() > 4 {
-            let tree = self.tree.get_or_init(|| {
+        if self.asked.get() > FEW {
+            let tree = self.loops.get_or_init(|| {
                 Bvh::new(loops.iter().zip(0..).map(|(l, i)| (loop_box(b, l), i)).collect())
             });
             tree.visit(|x| x.overlaps(region), |i| f(&loops[i as usize]));
@@ -191,6 +218,13 @@ impl<'a> Look<'a> {
 
     /// Edges whose box meets `region`.
     fn near(&self, b: &'a Body, region: &Aabb, mut f: impl FnMut(Fin, &'a EdgeGeom)) {
+        if let Some((fins, tree)) = self.tree(b) {
+            tree.visit(
+                |x| x.overlaps(region),
+                |i| f(fins[i as usize], &b.edge(fins[i as usize].edge).geom),
+            );
+            return;
+        }
         self.loops_near(b, region, |l| {
             for fin in l.iter() {
                 let g = &*b.edge(fin.edge).geom;
@@ -200,6 +234,11 @@ impl<'a> Look<'a> {
             }
         });
     }
+}
+
+/// About how many edges and loops a face has. This only looks at its first loop.
+fn size(f: &Face) -> usize {
+    f.loops.len() + f.loops.first().map_or(0, |l| l.len())
 }
 
 fn loop_box(b: &Body, l: &Loop) -> Aabb {
@@ -267,23 +306,22 @@ pub(super) fn verify(
     pairs.sort_unstable();
     pairs.dedup();
     let mut last: Option<Look> = None;
-    let mut big: Vec<Look> = Vec::new();
+    let mut big: HashMap<FaceId, Look> = HashMap::new();
     for (f, g) in pairs {
         if known(f, g) {
             continue;
         }
-        // Faces with many loops are worth keeping, with their trees.
+        // Large faces are worth keeping, with their trees.
         for f in [f, g] {
-            if b.face(f).loops.len() > MANY && !big.iter().any(|l| l.id == f) {
-                big.push(Look::new(b, f, find(f)));
+            if size(b.face(f)) > MANY {
+                big.entry(f).or_insert_with(|| Look::new(b, f, find(f)));
             }
         }
-        let kept = |f: FaceId| big.iter().find(|l| l.id == f);
-        if kept(f).is_none() && last.as_ref().is_none_or(|l| l.id != f) {
+        if !big.contains_key(&f) && last.as_ref().is_none_or(|l| l.id != f) {
             last = Some(Look::new(b, f, find(f)));
         }
-        let l = kept(f).unwrap_or_else(|| last.as_ref().unwrap());
-        let hit = match kept(g) {
+        let l = big.get(&f).unwrap_or_else(|| last.as_ref().unwrap());
+        let hit = match big.get(&g) {
             Some(k) => clash(b, l, k),
             None => clash(b, l, &Look::new(b, g, find(g))),
         };
@@ -743,10 +781,10 @@ fn clash(b: &Body, f: &Look, g: &Look) -> bool {
     if region.is_empty() {
         return false;
     }
-    if one_side(b, f, &g.face.surface) || one_side(b, g, &f.face.surface) {
+    let (small, big) = if size(f.face) <= size(g.face) { (f, g) } else { (g, f) };
+    if one_side(b, small, &big.face.surface) || one_side(b, big, &small.face.surface) {
         return false;
     }
-    let (small, big) = if f.face.loops.len() <= g.face.loops.len() { (f, g) } else { (g, f) };
     let shared: SmallVec<[EdgeId; 4]> = small
         .face
         .fins()
@@ -901,11 +939,12 @@ fn overlap(b: &Body, f: &Look, g: &Look) -> bool {
     !out && b.chart(f.id).interior_point().is_none_or(|p| g.holds(b, p))
 }
 
-/// Whether a flat face lies on one side of a plane.
+/// Whether a flat face lies on one side of a plane, and not within it.
 fn one_side(b: &Body, f: &Look, s: &Surface) -> bool {
     let (Surface::Plane(p), Surface::Plane(_)) = (s, &f.face.surface) else { return false };
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for fin in f.face.fins() {
+    // Whether something is clearly below the plane, and above it.
+    let (below, above) = (Cell::new(false), Cell::new(false));
+    let look = |fin: Fin| {
         let g = &b.edge(fin.edge).geom;
         let (x, y) = match &g.curve {
             Curve::Line { o, d } => {
@@ -915,44 +954,47 @@ fn one_side(b: &Body, f: &Look, s: &Surface) -> bool {
                 let (h, w) = ((f.o - p.o).dot(p.z), r * p.z.reject(f.z).norm());
                 (h - w, h + w)
             }
-            _ => {
-                let half = g.bbox.size() * 0.5;
-                let (h, w) = ((g.bbox.center() - p.o).dot(p.z), half.dot(p.z.abs()));
-                (h - w, h + w)
-            }
+            _ => heights(&g.bbox, p),
         };
-        lo = lo.min(x.min(y));
-        hi = hi.max(x.max(y));
-        if lo < -TOL && hi > TOL {
-            return false;
-        }
+        below.set(below.get() || x.min(y) < -TOL);
+        above.set(above.get() || x.max(y) > TOL);
+        below.get() && above.get()
+    };
+    if let Some((fins, tree)) = f.tree(b) {
+        // Only what can be on a side where nothing was found yet is of interest.
+        let hit = |x: &Aabb| {
+            let (lo, hi) = heights(x, p);
+            !below.get() && lo < -TOL || !above.get() && hi > TOL
+        };
+        tree.visit(hit, |i| {
+            look(fins[i as usize]);
+        });
+    } else {
+        f.face.fins().any(look);
     }
-    // A face within the plane itself is another matter.
-    lo > -TOL && hi > TOL || hi < TOL && lo < -TOL
+    below.get() != above.get()
+}
+
+/// The lowest and the highest place of a box over a plane.
+fn heights(x: &Aabb, p: &Frame) -> (f64, f64) {
+    let (h, w) = ((x.center() - p.o).dot(p.z), x.size().dot(p.z.abs()) * 0.5);
+    (h - w, h + w)
 }
 
 // ---------------------------------------------------------------------------
 // Shells
 
-/// A shell with touched faces.
-struct Part {
-    faces: Vec<FaceId>,
-    /// Whether these are all of its faces.
-    whole: bool,
-}
-
 /// Makes sure that every shell that came, went or moved is where it should be.
 ///
 /// The faces near the edit were compared with each other, so no two shells run
-/// into each other at the end. Then one can only have gone through another as a
-/// whole. That shows in how often the other shells go around a point of it, which
-/// has to be the same as before. A shell that is new has to go around material
-/// when no other one goes around it, and around nothing otherwise.
+/// into each other at the end. Then one can only have gone through another, or be
+/// inside out, as a whole, and one place says it for all of its faces: the skin of
+/// the body goes around a point just outside of a face no times.
 ///
 /// Only these shells are looked at:
-/// - those with touched faces, when there are several, or when all of the faces
-///   of one are touched. A shell with a face that stayed where it was cannot have
-///   gone through one that did not move either.
+/// - those with touched faces. One of them can be inside out although some of its
+///   faces were left alone. When a ball with a pocket loses its own face, the walls
+///   of the pocket grow until they close behind it.
 /// - those without touched faces that lie within the edit, because a shell that
 ///   does not move can only be passed as a whole.
 /// - those that lay within a shell that is gone.
@@ -963,89 +1005,44 @@ fn shells_stay(
     close: &[FaceId],
     lost: &[Aabb],
 ) -> Result<(), Fault> {
-    let remade = touched.iter().any(|t| t.remade);
     let is_touched = |f: FaceId| touched.binary_search_by_key(&f, |t| t.id).is_ok();
-    let mut shells = parts(b, touched, remade);
-    if let [one] = &mut shells[..]
-        && !one.whole
-    {
-        match shell_within(b, one.faces[0], is_touched, &mut HashSet::new()) {
-            Some(faces) => *one = Part { faces, whole: true },
-            None => shells.clear(),
-        }
-    }
-    let moved = shells.len();
-    let region = touched.iter().fold(Aabb::EMPTY, |bb, t| bb.union(t.swept(Some(old), b)));
-    let mut of: HashMap<FaceId, usize> = HashMap::new();
-    for (i, x) in shells.iter().enumerate() {
-        of.extend(x.faces.iter().map(|&f| (f, i)));
-    }
+    let mut shells = parts(b, touched);
+    let mut known: HashSet<FaceId> = shells.iter().flatten().copied().collect();
     let mut look = |starts: &[FaceId], region: Aabb| {
         let region = region.grow(TOL);
         let mut seen = HashSet::new();
         for &f in starts {
-            if is_touched(f) || seen.contains(&f) || of.contains_key(&f) {
+            if is_touched(f) || seen.contains(&f) || known.contains(&f) {
                 continue;
             }
             let inside = |f: FaceId| !is_touched(f) && region.contains_box(&b.face_bbox(f));
             if let Some(faces) = shell_within(b, f, inside, &mut seen) {
-                of.extend(faces.iter().map(|&f| (f, shells.len())));
-                shells.push(Part { faces, whole: true });
+                known.extend(&faces);
+                shells.push(faces);
             }
         }
     };
-    look(close, region);
+    look(close, touched.iter().fold(Aabb::EMPTY, |bb, t| bb.union(t.swept(Some(old), b))));
     for bb in lost {
         let mut near = Vec::new();
         b.index.overlapping(b, &bb.grow(TOL), |f| near.push(f));
         look(&near, *bb);
     }
-    for (i, x) in shells.iter().enumerate() {
-        // The faces of a shell that nobody went through as a whole are not all
-        // known, but the shells that can have moved past it are.
-        let others = |f: FaceId| match of.get(&f) {
-            Some(&j) => i != j,
-            None => x.whole,
-        };
-        let ok = if i < moved && remade {
-            is_right(b, &x.faces, others)
-        } else {
-            let around = |b: &Body| wraps(b, &x.faces, others);
-            let was = around(old);
-            was.is_some() && was == around(b)
-        };
-        if !ok {
-            let all = of.len() == b.face_count();
-            return Err(if all && shells.len() == 1 || !lost.is_empty() && all {
-                Fault::Nothing
-            } else {
-                Fault::Shell(x.faces[0])
-            });
-        }
+    match shells.iter().find(|x| !is_right(b, x)) {
+        None => Ok(()),
+        // Only hollows are left when what was around them is gone.
+        Some(_) if b.shells().iter().all(|x| !is_right(b, x)) => Err(Fault::Nothing),
+        Some(x) => Err(Fault::Shell(x[0])),
     }
-    Ok(())
 }
 
 /// Makes sure of the same for all shells of a new body that has several.
 pub(super) fn shells_fit(b: &Body) -> Result<(), Fault> {
     let shells = b.shells();
-    if shells.len() < 2 {
-        return Ok(());
+    match shells.iter().find(|x| shells.len() > 1 && !is_right(b, x)) {
+        Some(x) => Err(Fault::Shell(x[0])),
+        None => Ok(()),
     }
-    for x in &shells {
-        let own: HashSet<FaceId> = x.iter().copied().collect();
-        if !is_right(b, x, |f| !own.contains(&f)) {
-            return Err(Fault::Shell(x[0]));
-        }
-    }
-    Ok(())
-}
-
-/// Whether a shell goes around material when none of the `others` goes around it,
-/// and around nothing otherwise.
-fn is_right(b: &Body, shell: &[FaceId], others: impl Fn(FaceId) -> bool) -> bool {
-    let volume: f64 = shell.iter().map(|&f| face_mass(b, f).volume).sum();
-    wraps(b, shell, others).is_some_and(|n| (volume > 0.0) == (n == 0))
 }
 
 /// The faces of the shell with `start`, `None` when one of them is not `inside`.
@@ -1078,22 +1075,33 @@ fn shell_within(
     Some(shell)
 }
 
-/// How often the faces that `counts` picks go around a shell. A ray from a point
-/// of the shell has to cross them clear of all their edges, and `None` means that
-/// none of many did. Shells can touch, so more than one point is tried.
-fn wraps(b: &Body, shell: &[FaceId], counts: impl Fn(FaceId) -> bool) -> Option<i32> {
-    let starts = shell.iter().take(6).map(|&f| some_point(b, f));
-    starts.zip(0..).flat_map(|(p, n)| (8 * n..8 * n + 8).map(move |i| (p, i))).find_map(|(p, i)| {
+/// Whether the body goes around the points just outside of a shell no times.
+///
+/// A ray from a point of the shell to its outer side leaves the body as often as
+/// it enters it. It has to cross all faces clear of their edges. When it does not,
+/// another direction is tried, and then another point. A shell for which none of
+/// them helps does not count as right.
+fn is_right(b: &Body, shell: &[FaceId]) -> bool {
+    // A point inside of a face with few edges is found sooner.
+    let mut faces: SmallVec<[FaceId; 16]> = shell.iter().take(16).copied().collect();
+    faces.sort_by_key(|&f| b.face(f).loops.iter().map(|l| l.len()).sum::<usize>());
+    let points = faces.iter().take(6).filter_map(|&f| Some((f, b.chart(f).interior_point()?)));
+    let sum = points.flat_map(|x| (0..8).map(move |i| (x, i))).find_map(|((own, p), i)| {
         // Directions spread evenly over the sphere, away from the axes.
         let z = 1.0 - 2.0 * (0.1931 + i as f64 * 0.754_877_666_246_69).fract();
         let (s, c) = sin_cos(TAU * (0.0717 + i as f64 * 0.569_840_290_998_05).fract());
         let q = (1.0 - z * z).sqrt();
-        let ray = Ray::new(p, Vec3::new(q * c, q * s, z), TOL);
+        let d = Vec3::new(q * c, q * s, z);
+        let out = d.dot(b.face(own).normal(p));
+        if out.abs() < 0.2 {
+            return None;
+        }
+        let ray = Ray::new(p, if out > 0.0 { d } else { -d }, TOL);
         let line = Curve::Line { o: p, d: ray.d };
         let mut sum = 0;
         let mut clear = true;
         b.index.along(b, &ray, |id| {
-            if !clear || !counts(id) {
+            if !clear {
                 return;
             }
             let f = Look::new(b, id, None);
@@ -1108,7 +1116,7 @@ fn wraps(b: &Body, shell: &[FaceId], counts: impl Fn(FaceId) -> bool) -> Option<
                 clear = false;
                 return;
             };
-            for z in z.iter().filter(|z| z.t > -CLEAR) {
+            for z in z.iter().filter(|z| z.t > if id == own { CLEAR } else { -CLEAR }) {
                 let q = line.eval(z.t);
                 match f.side(b, q) {
                     Some(false) => {}
@@ -1120,16 +1128,17 @@ fn wraps(b: &Body, shell: &[FaceId], counts: impl Fn(FaceId) -> bool) -> Option<
             }
         });
         clear.then_some(sum)
-    })
+    });
+    sum == Some(0)
 }
 
 /// The shells with touched faces.
 ///
 /// The search goes out from all touched faces at the same time, one edge after
 /// the other, and stops when they are all connected. That is soon, because they
-/// are close to each other. When there are several shells, the last one is only
-/// gone through to its end when `all` is set.
-fn parts(b: &Body, touched: &[&Touched], all: bool) -> Vec<Part> {
+/// are close to each other. The last of several shells is not gone through to its
+/// end either, so not all of its faces are returned.
+fn parts(b: &Body, touched: &[&Touched]) -> Vec<Vec<FaceId>> {
     struct Open {
         faces: Vec<FaceId>,
         /// Faces with neighbours to look at, and how far that has come.
@@ -1149,9 +1158,9 @@ fn parts(b: &Body, touched: &[&Touched], all: bool) -> Vec<Part> {
         }
         i
     };
-    let mut done: Vec<usize> = Vec::new();
+    let mut out: Vec<Vec<FaceId>> = Vec::new();
     let mut active: Vec<usize> = (0..parts.len()).collect();
-    while active.len() > 1 || all && !done.is_empty() && !active.is_empty() {
+    while active.len() > 1 {
         for &i in &active {
             if into[i] != i {
                 continue;
@@ -1188,24 +1197,13 @@ fn parts(b: &Body, touched: &[&Touched], all: bool) -> Vec<Part> {
             }
         }
         active.retain(|&i| {
-            let whole = into[i] == i && parts[i].open.is_empty();
-            if whole {
-                done.push(i);
+            let done = into[i] == i && parts[i].open.is_empty();
+            if done {
+                out.push(std::mem::take(&mut parts[i].faces));
             }
-            into[i] == i && !whole
+            into[i] == i && !done
         });
     }
-    let mut take =
-        |i: usize, whole: bool| Part { faces: std::mem::take(&mut parts[i].faces), whole };
-    let mut out: Vec<Part> = done.into_iter().map(|i| take(i, true)).collect();
-    out.extend(active.into_iter().map(|i| take(i, false)));
+    out.extend(active.into_iter().map(|i| std::mem::take(&mut parts[i].faces)));
     out
-}
-
-fn some_point(b: &Body, f: FaceId) -> Point {
-    let face = b.face(f);
-    match face.fins().next() {
-        Some(x) => b.edge(x.edge).geom.mid(),
-        None => face.surface.closest(face.surface.frame().o + Vec3::new(0.31, 0.52, 0.77)),
-    }
 }
