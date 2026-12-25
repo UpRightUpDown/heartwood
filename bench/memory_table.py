@@ -59,27 +59,51 @@ def right(kernels, found):
         out[name] = {r["case"] for r in rows if not table.fault(r, kernels[name])}
     return out
 
+# This one has an allocator of its own, and the heap of the system knows nothing about it.
+APART = {"solvespace": ("kept", "alone")}
+
 def show(a):
     found, kernels = json.load(open(a.table)), run_all.kernels(None)
     cases, good = [c["name"] for c in json.load(open(os.path.join(run_all.HERE, "cases.json")))["cases"]], right(kernels, found)
-    late = []
-    print("| Case | " + " | ".join(f"{w}, Heartwood | {w}, best rival" for w in ("Peak in MB", "Added in kB", "Alone in kB")) + " |\n|---|" + "---:|---|" * 3)
+    def value(n, c, what, key):
+        if c not in good[n] or what in APART.get(n, ()): return None
+        return (found[n]["memory"].get(c) or {}).get(key)
+    title = lambda n: kernels[n]["title"]
+    if a.every:
+        for what, key, least, unit, word in KEYS:
+            names = [n for n in found if any(value(n, c, what, key) is not None for c in cases)]
+            print(f"\n## {WORDS[what]}, in {word}\n\n| Case | " + " | ".join(map(title, names)) + " |\n|---|" + "---:|" * len(names))
+            for c in cases:
+                row = [value(n, c, what, key) for n in names]
+                if row[0] is not None and any(v is not None for v in row[1:]):
+                    print(f"| {c} | " + " | ".join("" if v is None else table.number(v / unit) for v in row) + " |")
+        return
+    late = {(what, exact): [] for what, *_ in KEYS for exact in (False, True)}
+    count = dict.fromkeys(late, 0)
+    print("| Case | " + " | ".join(f"{w} | exact | mesh" for w in ("Peak in MB", "Added in kB", "Alone in kB")) + " |\n|---|" + "---:|---|---|" * 3)
     for c in cases:
         cells = []
         for what, key, least, unit, _ in KEYS:
-            value = lambda n: (found[n]["memory"].get(c) or {}).get(key) if c in good[n] else None
-            own = value(OURS)
-            rivals = sorted((v, n) for n in found if n != OURS and (v := value(n)) is not None)
-            if own is None or not rivals: cells += ["-", "-"]; continue
-            v, n = rivals[0]
-            both_small = own < least and v < least
-            behind = own * 1.5 > v and not both_small
-            if behind: late.append((what, c, own / unit, v / unit, kernels[n]["title"]))
-            cells += [("**%s**" if behind else "%s") % table.number(own / unit), f"{table.number(v / unit)} {kernels[n]['title']}"]
-        if any(x != "-" for x in cells): print(f"| {c} | " + " | ".join(cells) + " |")
+            own = value(OURS, c, what, key)
+            rivals = sorted((v, n) for n in found if n != OURS and (v := value(n, c, what, key)) is not None)
+            groups = [[r for r in rivals if ("mesh" in kernels[r[1]]) == mesh][:1] for mesh in (False, True)]
+            if own is None or not rivals: cells += ["", "", ""]; continue
+            behind = False
+            for exact, first in ((False, rivals[:1]), (True, groups[0])):
+                if not first: continue
+                count[what, exact] += 1
+                # Two small amounts say nothing about each other.
+                if own * 1.5 > first[0][0] and not (own < least and first[0][0] < least):
+                    late[what, exact].append(c); behind = True
+            cells.append(("**%s**" if behind else "%s") % table.number(own / unit))
+            cells += [f"{table.number(g[0][0] / unit)} {title(g[0][1])}" if g else "" for g in groups]
+        if any(cells): print(f"| {c} | " + " | ".join(cells) + " |")
     for what, *_ in KEYS:
-        rows = [r for r in late if r[0] == what]
-        print(f"\n{what}: {len(rows)} cases need more than two thirds of the best rival: " + ", ".join(r[1] for r in rows))
+        for exact in (False, True):
+            rows = late[what, exact]
+            print(f"\n- **{WORDS[what]}, against {'exact kernels only' if exact else 'all'}**: {len(rows)} of {count[what, exact]} cases need more than two thirds of the best: " + (", ".join(rows) or "none") + ".")
+
+WORDS = dict(peak="Peak", kept="What a result adds beside its operands", alone="What a result takes on its own")
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -88,5 +112,6 @@ if __name__ == "__main__":
     ap.add_argument("--jobs", type=int, default=max((os.cpu_count() or 2) - 1, 1))
     ap.add_argument("--out", default="memory.json")
     ap.add_argument("--table", metavar="FILE", help="print the table of a file that was measured before")
+    ap.add_argument("--every", action="store_true", help="with --table, the numbers of every kernel")
     a = ap.parse_args()
     show(a) if a.table else measure(a)
