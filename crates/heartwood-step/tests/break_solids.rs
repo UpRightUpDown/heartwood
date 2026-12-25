@@ -623,3 +623,39 @@ fn an_edge_against_its_circle_never_gives_a_wrong_solid() {
         volume(&b)
     );
 }
+
+/// The file of a body with nothing but free-form surfaces, whose vertices are moved.
+fn with_vertices_off(b: &Body, by: impl Fn(Vec3) -> Vec3) -> String {
+    let t = text(b);
+    let mut out = t.clone();
+    for l in lines(&t, "VERTEX_POINT") {
+        let id = l.split(',').nth(1).unwrap().trim_end_matches(");");
+        let old = t.lines().find(|l| l.starts_with(&format!("{id}="))).unwrap();
+        let x = old.split_once(",(").unwrap().1.trim_end_matches("));");
+        let x: Vec<f64> = x.split(',').map(|x| x.parse().unwrap()).collect();
+        let p = by(vec3(x[0], x[1], x[2]));
+        out =
+            out.replace(old, &format!("{id}=CARTESIAN_POINT('',({:?},{:?},{:?}));", p.x, p.y, p.z));
+    }
+    out
+}
+
+/// The part of a body where x and y are larger than zero, as free-form faces.
+fn quarter(b: &Body) -> Body {
+    let corner = block(&Frame::WORLD.at(vec3(0.0, 0.0, -9.0)), vec3(9.0, 9.0, 18.0));
+    heartwood::convert::to_nurbs(&heartwood::boolean::intersect(b, &corner).unwrap()).unwrap()
+}
+
+/// A quarter of a cone with radius 2 and height 3 has the volume pi. Its tip is at
+/// (0.1, 0.2, 3.3), and the vertex there is written as (0.1, 0.2, 3.30000001).
+#[test]
+#[ignore = "the volume is 0.2 % off without a warning: settle in edges.rs:96 works the edges \
+            into the tip out anew, and pinned in edges.rs:137 leaves such a curve as it is"]
+fn a_vertex_beside_the_tip_of_a_spline_cone_does_not_change_the_solid() {
+    let b = quarter(&heartwood::primitives::cone(&Frame::WORLD, 2.0, 0.0, 3.0));
+    let b = b.transformed(&Transform::translate(vec3(0.1, 0.2, 0.3)));
+    with_volume(&with_vertices_off(&b, |p| p), PI);
+    let t = with_vertices_off(&b, |p| if p.z > 3.0 { p + Vec3::Z * 1e-8 } else { p });
+    let got = one(&t);
+    assert!((volume(&got) - PI).abs() < 1e-6, "{} instead of {PI}", volume(&got));
+}

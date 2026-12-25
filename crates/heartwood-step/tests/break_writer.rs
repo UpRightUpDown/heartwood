@@ -321,3 +321,102 @@ fn a_file_with_many_bodies_has_each_of_them() {
         assert!((v - w).abs() < 1e-9 * v, "{}: {v} {w}", a.0);
     }
 }
+
+/// The whole of a ring has two closed seams. Its loop goes round the axis, round the tube,
+/// and back along both, so that the face is on its left. That holds for a ring and for a
+/// hollow in the shape of one.
+#[test]
+fn the_seams_of_a_ring_have_the_face_on_their_left() {
+    let ring = torus(&Frame::from_z(vec3(9.0, 9.0, 9.0), vec3(0.1, 0.2, 1.0)), 5.0, 1.0);
+    let mut hollow = block(&Frame::WORLD, vec3(18.0, 18.0, 18.0));
+    hollow.append(&inside_out(&ring));
+    for b in [&ring, &inside_out(&ring), &hollow] {
+        let t = text(&[b], &WriteOptions::default());
+        let all = instances(&t);
+        let surface = *all.iter().find(|x| x.1.starts_with("TOROIDAL_SURFACE(")).unwrap().0;
+        let face = all
+            .values()
+            .find(|l| l.starts_with("ADVANCED_FACE(") && l.contains(&format!(",{surface},")))
+            .unwrap();
+        let axis = point(&all, parts(all[parts(all[surface], '#')[0]], '#')[1]);
+        let bound = all[parts(face, '#')[0]];
+        // Anticlockwise seen against the normal of the surface, or the other way.
+        let same = face.contains(".T.") == bound.contains(".T.");
+        let mut way: Vec<(bool, bool)> = parts(all[parts(bound, '#')[0]], '#')
+            .iter()
+            .map(|u| {
+                let e = parts(all[u], '#')[0];
+                let curve = all[parts(all[e], '#')[2]];
+                let frame = parts(all[parts(curve, '#')[0]], '#');
+                let (o, z, x) =
+                    (point(&all, frame[0]), point(&all, frame[1]), point(&all, frame[2]));
+                let fwd = all[u].contains(".T.");
+                // Round the axis, or round the tube from its outside upwards.
+                let around = z.cross(axis).norm() < 1e-9;
+                let up = if around {
+                    z.dot(axis) > 0.0
+                } else {
+                    let out = (o - vec3(9.0, 9.0, 9.0)).unit();
+                    assert!(x.dist(out) < 1e-9);
+                    z.cross(x).dot(axis) > 0.0
+                };
+                (around, up == fwd)
+            })
+            .collect();
+        if !same {
+            way.reverse();
+            way.iter_mut().for_each(|w| w.1 = !w.1);
+        }
+        let start = way.iter().position(|w| *w == (true, true)).unwrap();
+        way.rotate_left(start);
+        assert_eq!(way, [(true, true), (false, true), (true, false), (false, false)]);
+    }
+}
+
+/// A part has a name that another one would get as its id.
+#[test]
+fn every_product_has_an_id_of_its_own() {
+    let b = sphere(&Frame::WORLD, 1.0);
+    let names = ["Ball (2)", "Ball", "Ball", "Ball", "Ball (2)", "Ball (2) (2)"];
+    let a = heartwood_step::Assembly::of("Ball", names.map(|n| (n, &b)));
+    let mut out = Vec::new();
+    heartwood_step::write_assembly(&a, &WriteOptions::default(), &mut out).unwrap();
+    let t = String::from_utf8(out).unwrap();
+    let mut ids: Vec<&str> =
+        t.split("=PRODUCT('").skip(1).map(|l| l.split('\'').next().unwrap()).collect();
+    assert_eq!(ids.len(), 7);
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 7);
+}
+
+/// An ellipse of four arcs, each of which runs through its curve at a speed that doubles.
+/// It closes, and its last weight is 256 times the first one.
+#[test]
+fn weights_of_a_closed_surface_may_differ_at_its_ends() {
+    let c = |h: &mut by_hand::Hand, z: f64| {
+        let p = [
+            [3.0, 0.0],
+            [3.0, 2.0],
+            [0.0, 2.0],
+            [-3.0, 2.0],
+            [-3.0, 0.0],
+            [-3.0, -2.0],
+            [0.0, -2.0],
+            [3.0, -2.0],
+        ];
+        let ids: Vec<_> = p.iter().map(|p| format!("#{}", h.point([p[0], p[1], z]))).collect();
+        let w: Vec<String> = (0..9)
+            .map(|i| 2.0f64.powi(i) * if i % 2 == 0 { 1.0 } else { 0.5f64.sqrt() })
+            .map(|w| format!("{w:?}"))
+            .collect();
+        h.add(&format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({},{}),.UNSPECIFIED.,.T.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))REPRESENTATION_ITEM(''))",
+            ids.join(","), ids[0], w.join(",")
+        ))
+    };
+    let (p, q) = ([3.0, 0.0], [-3.0, 0.0]);
+    let want = 12.0 * std::f64::consts::PI;
+    let b = by_hand::with_volume(&by_hand::prism(2.0, &[(p, &c, None), (q, &c, None)]), want);
+    by_hand::with_volume(&text(&[&b], &WriteOptions::default()), want);
+}
