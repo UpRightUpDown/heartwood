@@ -537,6 +537,21 @@ fn a_short_piece_of_a_tight_arc_is_no_kink() {
     let c = c.insert_knot(0.5, 2).unwrap().insert_knot(0.5 + 2.5e-6, 2).unwrap();
     assert_eq!(c.breaks().len(), 4);
     assert_eq!(c.corners(), [0.0; 0]);
+    // Pieces of one to a hundred times the tolerance. The chord of such a piece is
+    // not its tangent.
+    for r in [0.05, 0.3, 2.0, 100.0] {
+        for k in 0..=20 {
+            let length = powf(10.0, -7.0 + 0.1 * k as f64);
+            let c = NurbsCurve::arc(&Frame::WORLD, r, 0.0, 1.0).unwrap();
+            let c = c.insert_knot(0.5, 2).unwrap().insert_knot(0.5 + length / r, 2).unwrap();
+            assert_eq!(c.corners(), [0.0; 0], "radius {r}, piece of {length:e}");
+            let wall = NurbsSurface::extrude(&c, Vec3::Z, 0.0, 1.0).unwrap();
+            assert_eq!(wall.creases(false).next(), None, "radius {r}, piece of {length:e}");
+        }
+    }
+    // A rod that is little thicker than the tolerance.
+    let rod = NurbsSurface::cylinder_patch(&Frame::WORLD, 1.000001e-7, (0.0, TAU), (0.0, 7.5));
+    assert_eq!(rod.unwrap().creases(false).next(), None);
 }
 
 #[test]

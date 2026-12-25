@@ -22,9 +22,10 @@ use smallvec::{SmallVec, smallvec};
 /// radian. The cosine is then 1e-12 below one.
 const SMOOTH: f64 = 1.414e-6;
 
-/// The same where pieces shorter than `TOL` lie between the two. A bend with a
-/// radius of 0.01 mm turns by this much over that length. What turns more has a
-/// kink in the short piece that nobody could tell from a corner.
+/// The same where the directions are not those at the joint itself: with pieces
+/// shorter than `TOL` between the two, or behind steps that are passed over. A
+/// bend with a radius of 0.01 mm turns by this much over that length. What turns
+/// more has a kink there that nobody could tell from a corner.
 const ACROSS: f64 = 1e-5;
 
 /// A vector that is a polynomial along a joint: its Bernstein coefficients times
@@ -135,8 +136,10 @@ fn longest(f: &Field, noise: f64) -> f64 {
 ///
 /// Next to the end the shape is about `a x^k + b x^(k + 1)`. The second term is
 /// the larger one from `x = a / b` on, and there the shape is `a (a / b)^k` away.
+/// That needs a small `x`. On a piece that is run through evenly `a / b` is one
+/// half or more, and its first step is the tangent, however short the piece is.
 fn gives_way(a: f64, b: f64, k: usize) -> bool {
-    a < b && a * powi(a / b, k as u32) <= TOL
+    4.0 * a < b && a * powi(a / b, k as u32) <= TOL
 }
 
 fn cross(a: &Field, b: &Field) -> Field {
@@ -246,11 +249,15 @@ fn meeting(
     if !(loose || apart || still()) {
         return Meeting::Smooth;
     }
-    match ways() {
-        None => Meeting::Point,
-        Some((_, [1, 1])) if !(loose || apart) => Meeting::Smooth,
-        Some(([a, b], _)) if agree(&a, &b, if apart { ACROSS } else { SMOOTH }) => Meeting::Smooth,
-        _ => Meeting::Bent,
+    let Some(([a, b], steps)) = ways() else {
+        return Meeting::Point;
+    };
+    let first = steps == [1, 1];
+    let limit = if first && !apart { SMOOTH } else { ACROSS };
+    if first && !(loose || apart) || agree(&a, &b, limit) {
+        Meeting::Smooth
+    } else {
+        Meeting::Bent
     }
 }
 
