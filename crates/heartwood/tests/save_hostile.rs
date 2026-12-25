@@ -147,4 +147,16 @@ fn a_ring_that_does_not_close_is_refused() {
     let file = Writer::new().add(&body, "");
     assert!(read(&file).unwrap().body(0).is_ok());
     assert_eq!(read(&with(&file, TAU, 3.0)).err(), Some(SaveError::Part(10)));
+    // The ends of the second one meet at an angle, and the kernel does not take it for closed.
+    let round = NurbsCurve::arc(&Frame::WORLD, 1.0, 0.0, TAU).unwrap();
+    let corners = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO];
+    let bent = NurbsCurve::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0], corners, None).unwrap();
+    for (curve, fine) in [(round, true), (bent, false)] {
+        assert_eq!(curve.is_closed(), fine);
+        let (t0, t1) = curve.domain();
+        let mut body = Body::new();
+        let edge = EdgeGeom::new(Curve::Nurbs(Arc::new(curve)), t0, t1);
+        body.add_edge(Arc::new(edge), [VertId::NONE; 2]);
+        assert_eq!(read(&Writer::new().add(&body, "")).is_ok(), fine);
+    }
 }

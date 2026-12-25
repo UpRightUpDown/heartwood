@@ -1033,8 +1033,15 @@ impl Reader<'_> {
         let v = [vert()?, vert()?];
         if v == [VertId::NONE; 2] {
             // An edge without vertices is a ring, and `check` takes that for granted.
+            let turn = geom.t1 - geom.t0 >= std::f64::consts::TAU * (1.0 - SLACK);
+            let closed = match &geom.curve {
+                Curve::Circle { .. } | Curve::Ellipse { .. } => turn,
+                Curve::Section(c) => c.closed,
+                Curve::Nurbs(c) => c.is_closed(),
+                _ => false,
+            };
             let (a, b) = (geom.start(), geom.end());
-            (a.dist(b) <= SLACK * (1.0 + a.norm())).then_some(())?;
+            (closed && a.dist(b) <= SLACK * (1.0 + a.norm())).then_some(())?;
         }
         let n = self.count()?;
         let uses = self.list(n, |r| {
