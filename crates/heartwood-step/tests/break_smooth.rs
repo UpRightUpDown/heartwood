@@ -102,6 +102,55 @@ fn an_egg_in_two_halves_closes_at_its_poles() {
     }
 }
 
+/// A cone with radius 2 and height 3 whose side is two spline surfaces. The straight edges
+/// between them end `off` beside the tip.
+fn cone(off: f64) -> String {
+    let mut h = Hand::default();
+    let tip = h.vertex([0.0, 0.0, 3.0]);
+    let foot = [2.0, -2.0].map(|x| h.vertex([x, 0.0, 0.0]));
+    let up = [0, 1].map(|k| {
+        let x = [2.0, -2.0][k];
+        let l = h.line([x, 0.0, 0.0], [off, off, 3.0]);
+        h.edge(foot[k], tip, l)
+    });
+    let f = h.frame([0.0; 3], Z, X);
+    let c = h.add(&format!("CIRCLE('',#{f},2.)"));
+    let rim = [h.edge(foot[0], foot[1], c), h.edge(foot[1], foot[0], c)];
+    let mut faces = Vec::new();
+    for (k, y) in [1.0, -1.0].into_iter().enumerate() {
+        let mut rows = Vec::new();
+        for (a, b, _) in HALF {
+            let low = [-2.0 * b * y, 2.0 * a * y, 0.0];
+            rows.push(format!("({})", ids(&mut h, &[low, [0.0, 0.0, 3.0]])));
+        }
+        let weights: Vec<_> = HALF.iter().map(|p| format!("({:?},{:?})", p.2, p.2)).collect();
+        let s = h.add(&format!(
+            "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,1,({}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((3,2,3),(2,2),(0.,1.,2.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
+            rows.join(","),
+            weights.join(",")
+        ));
+        let b = h.bound(&[(rim[k], true), (up[1 - k], true), (up[k], false)]);
+        faces.push(h.face(&[b], s, true));
+    }
+    let b = h.bound(&[(rim[1], false), (rim[0], false)]);
+    let p = h.plane([0.0; 3], DOWN, X);
+    faces.push(h.face(&[b], p, true));
+    let solid = h.solid(&faces);
+    h.text(&[solid])
+}
+
+#[test]
+fn a_cone_in_two_halves_closes_at_its_tip() {
+    for off in [0.0, 3e-7, -5e-7] {
+        let b = one(&cone(off));
+        assert!((mass(&b).volume - 4.0 * PI).abs() < 1e-5, "{off}");
+        let near = |p: heartwood::math::Vec3| p.dist(vec3(0.0, 0.0, 3.0));
+        let ends = b.edges().flat_map(|(_, e)| [near(e.geom.start()), near(e.geom.end())]);
+        let ends: Vec<f64> = ends.filter(|d| *d < 1e-3).collect();
+        assert!(ends.len() == 2 && ends.iter().all(|d| *d < 1e-12), "{off}: {ends:?}");
+    }
+}
+
 /// Files of mirrored parts have loops that run the wrong way round.
 #[test]
 #[ignore = "a body of volume 0 comes back without a warning: Solid::judge in solid.rs:865 looks \
@@ -185,7 +234,7 @@ fn loops_of_a_closed_bar_never_give_a_wrong_solid() {
 }
 
 /// An ellipse with the axes 3 and 2 as a spline of eight points, and its last point apart
-/// from the first one by `gap`.
+/// from the first one by `gap`, along the ellipse, so that the joined ends stay smooth.
 fn ring(gap: f64) -> [(f64, f64, f64); 9] {
     let p = [
         (3.0, 0.0),
@@ -196,7 +245,7 @@ fn ring(gap: f64) -> [(f64, f64, f64); 9] {
         (-3.0, -2.0),
         (0.0, -2.0),
         (3.0, -2.0),
-        (3.0 + gap, 0.0),
+        (3.0, gap),
     ];
     std::array::from_fn(|i| (p[i].0, p[i].1, if i % 2 == 0 { 1.0 } else { S }))
 }
@@ -269,6 +318,11 @@ fn a_seam_with_a_small_gap_is_closed() {
         assert_eq!(import.bodies.len(), 1, "{gap}: {:?}", import.warnings);
         let got = mass(&import.bodies[0]).volume;
         assert!((got - 12.0 * PI).abs() < 4.0 * gap.abs(), "{gap}: {got}");
+        // The face that goes all the way round is on a surface that does so too.
+        let round = import.bodies[0].faces().filter(|f| f.1.loops.len() == 2);
+        let closed = |s: &heartwood::geom::Free| s.surface().closed_u() || s.surface().closed_v();
+        let all: Vec<bool> = round.map(|f| f.1.surface.free().is_some_and(closed)).collect();
+        assert_eq!(all, [true], "{gap}");
     }
 }
 

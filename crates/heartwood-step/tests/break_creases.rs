@@ -363,14 +363,15 @@ fn creases_in_both_directions_cut_a_face_into_all_of_its_parts() {
     }
 }
 
-/// A folded wall from (-1, 0) over (0, -1/2) to (1, 0) with a square hole that stands on
-/// one corner. That corner lies on the fold, so there the panel has a choice of ways.
-fn pointed(turned: bool, side: f64, pose: Option<Transform>) -> String {
+/// A folded wall from (-1, 0) over (0, -1/2) to (1, 0) with a hole of four corners. Those
+/// on the fold give the panel a choice of ways. The hole is in the right panel if `side`
+/// is 1, and in the left one if it is -1.
+fn pointed(hole: [(f64, f64); 4], turned: bool, side: f64, pose: Option<Transform>) -> String {
     let mut h = Hand::placed(pose);
     let mut frame = Frame::default();
     let at = |x: f64, z: f64| [x, 0.5 * x.abs() - 0.5, z];
     let behind = |x: f64, z: f64| [x, 1.0, z];
-    let hole = [(0.0, 1.0), (0.4 * side, 0.6), (0.8 * side, 1.0), (0.4 * side, 1.4)];
+    let hole = hole.map(|p| (p.0 * side, p.1));
     let mut faces = Vec::new();
     for f in [
         vec![at(-1.0, 0.0), behind(-1.0, 0.0), behind(1.0, 0.0), at(1.0, 0.0), at(0.0, 0.0)],
@@ -410,15 +411,123 @@ fn pointed(turned: bool, side: f64, pose: Option<Transform>) -> String {
     h.text(&[solid])
 }
 
-/// The hole has the area 0.32, and the solid is 1.3 deep in its middle.
+/// The square hole has the area 0.32, and the solid is 1.3 deep in its middle. The arrow
+/// has the area 0.2 and its middle at x = 0.4, where the solid is 1.3 deep too. It has two
+/// corners on the fold, so it cuts a triangle off its panel.
 #[test]
-fn a_hole_may_touch_a_crease_with_one_corner() {
+fn a_hole_may_touch_a_crease_with_its_corners() {
+    let square = [(0.0, 1.0), (0.4, 0.6), (0.8, 1.0), (0.4, 1.4)];
+    let arrow = [(0.0, 0.5), (0.8, 1.0), (0.0, 1.5), (0.4, 1.0)];
     for pose in poses() {
         for turned in [false, true] {
             for side in [1.0, -1.0] {
-                let b = with_volume(&pointed(turned, side, pose), 2.0 * 2.5 - 0.32 * 1.3);
-                assert_eq!(b.face_count(), 11);
+                for (hole, area, faces) in [(square, 0.32, 11), (arrow, 0.2, 12)] {
+                    let text = pointed(hole, turned, side, pose);
+                    let b = with_volume(&text, 2.0 * 2.5 - area * 1.3);
+                    assert_eq!(b.face_count(), faces);
+                }
             }
         }
+    }
+}
+
+/// A roof over the ground from y = 0 to y = 1 and from x = 0 to x = 2 + s, where s is
+/// 4y(1 - y). Its height is x^2/4, and from the line x = 1 + s on it rises by one more for
+/// each step in x. The lines of its surface run along x = u + s, so the straight edge at
+/// x = 0 is far from straight in the surface. A narrow slot stands beside that edge.
+fn roof(pose: Option<Transform>) -> String {
+    let mut h = Hand::placed(pose);
+    let mut frame = Frame::default();
+    let top = |x: f64, y: f64| {
+        let over = x - 1.0 - 4.0 * y * (1.0 - y);
+        [x, y, 0.25 * x * x + over.max(0.0)]
+    };
+    let low = |x: f64, y: f64| [x, y, -1.0];
+    // Bezier points of s and of s^2.
+    let (s, ss) = ([0.0, 1.0, 4.0 / 3.0, 1.0, 0.0], [0.0, 0.0, 8.0 / 3.0, 0.0, 0.0]);
+    let part = |from: f64, to: f64, over: f64| {
+        let u = [from, 0.5 * (from + to), to];
+        let uu = [from * from, from * to, to * to];
+        let point = move |i: usize, j: usize| {
+            let z = 0.25 * (uu[i] + 2.0 * u[i] * s[j] + ss[j]) + over * (u[i] - 1.0);
+            [u[i] + s[j], 0.25 * j as f64, z]
+        };
+        [0, 1, 2].map(|i| (0..5).map(|j| point(i, j)).collect::<Vec<_>>())
+    };
+    let mut rows = part(-1.2, 1.0, 0.0).to_vec();
+    rows.extend_from_slice(&part(1.0, 2.0, 1.0)[1..]);
+    let right = rows[4].clone();
+
+    // The curved edges.
+    let mut bow = |a: [f64; 3], b: [f64; 3], points: &[[f64; 3]]| {
+        let degree = points.len() - 1;
+        let ends = format!(",({0},{0}),(0.,1.),.UNSPECIFIED.", degree + 1);
+        let c = h.spline("B_SPLINE_CURVE_WITH_KNOTS", degree, points, &ends);
+        let (from, to) = (frame.vertex(&mut h, a), frame.vertex(&mut h, b));
+        frame.join([from, to], h.edge(from, to, c));
+        c
+    };
+    // Along x a piece of a parabola whose middle point is on both tangents.
+    let mut arch = |a: f64, b: f64, y: f64| {
+        let (p, q) = (top(a, y), top(b, y));
+        let slope = 0.5 * a + if a < 1.0 { 0.0 } else { 1.0 };
+        bow(p, q, &[p, [0.5 * (a + b), y, p[2] + slope * 0.5 * (b - a)], q]);
+    };
+    for y in [0.0, 1.0] {
+        arch(0.0, 1.0, y);
+        arch(1.0, 2.0, y);
+    }
+    let (x, y) = ([0.02, 0.05], [0.1, 0.15]);
+    arch(x[0], x[1], y[0]);
+    arch(x[0], x[1], y[1]);
+    bow(top(2.0, 0.0), top(2.0, 1.0), &right);
+    let ground: Vec<_> = right.iter().map(|p| [p[0], p[1], -1.0]).collect();
+    let foot = bow(low(2.0, 0.0), low(2.0, 1.0), &ground);
+
+    let mut faces = Vec::new();
+    for f in [
+        vec![low(0.0, 0.0), low(2.0, 0.0), top(2.0, 0.0), top(1.0, 0.0), top(0.0, 0.0)],
+        vec![low(2.0, 1.0), low(0.0, 1.0), top(0.0, 1.0), top(1.0, 1.0), top(2.0, 1.0)],
+        vec![low(0.0, 1.0), low(0.0, 0.0), top(0.0, 0.0), top(0.0, 1.0)],
+    ] {
+        faces.push(frame.flat(&mut h, &f, false));
+    }
+    let slot = [(x[0], y[0]), (x[0], y[1]), (x[1], y[1]), (x[1], y[0])];
+    for i in 0..4 {
+        let (p, q) = (slot[i], slot[(i + 1) % 4]);
+        let f = [low(p.0, p.1), low(q.0, q.1), top(q.0, q.1), top(p.0, p.1)];
+        faces.push(frame.flat(&mut h, &f, false));
+    }
+    let inner = slot.map(|p| low(p.0, p.1));
+    let ring = [low(0.0, 0.0), low(0.0, 1.0), low(2.0, 1.0), low(2.0, 0.0)];
+    let back: Vec<_> = inner.iter().rev().copied().collect();
+    faces.push(frame.with_hole(&mut h, &ring, &back, false));
+    let wall = [low(2.0, 0.0), low(2.0, 1.0), top(2.0, 1.0), top(2.0, 0.0)];
+    let uses = frame.around(&mut h, &wall);
+    let (b, v) = (h.bound(&uses), h.vector(Z, 1.0));
+    let s = h.add(&format!("SURFACE_OF_LINEAR_EXTRUSION('',#{foot},#{v})"));
+    faces.push(h.face(&[b], s, true));
+    let rim = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (0.0, 1.0)];
+    let l = [&rim[..], &slot[..]].map(|l| {
+        let points: Vec<_> = l.iter().map(|p| top(p.0, p.1)).collect();
+        let uses = frame.around(&mut h, &points);
+        h.bound(&uses)
+    });
+    let s = surface(&mut h, [2, 4], &rows, ["3,2,3 -1.2,1.,2.", "5,5 0.,1."]);
+    faces.push(h.face(&l, s, true));
+    let solid = h.solid(&faces);
+    h.text(&[solid])
+}
+
+/// Four places on the straight edge are too few to see that the slot is inside.
+#[test]
+fn a_straight_edge_is_followed_closely_where_the_surface_bends_it() {
+    // The ground has the area 8/3, the integral of x^2 over it is 688/105, and that of
+    // what the outer part rises is 1/2.
+    let hole = 0.05 * (0.03 + 0.25 * (0.05f64.powi(3) - 0.02f64.powi(3)) / 3.0);
+    let want = 8.0 / 3.0 + 0.25 * 688.0 / 105.0 + 0.5 - hole;
+    for pose in poses() {
+        let b = with_volume(&roof(pose), want);
+        assert_eq!(b.face_count(), 11);
     }
 }

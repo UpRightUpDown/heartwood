@@ -132,6 +132,10 @@ impl Frame {
         self.vertices.push((p, v));
         v
     }
+    /// Uses this edge between two vertices instead of a straight one.
+    pub fn join(&mut self, ends: [usize; 2], edge: usize) {
+        self.edges.push((ends, edge));
+    }
     /// The edges around these corners.
     pub fn around(&mut self, h: &mut Hand, corners: &[[f64; 3]]) -> Vec<Use> {
         let n = corners.len();
