@@ -3,12 +3,18 @@
 //!
 //! Nothing here is guessed from volumes or boxes: a tool is named only when the kernel says
 //! that it shares no space with the body. Where the kernel has no answer, nothing is said.
+//!
+//! That question is not asked for a tool that has left a new face in the result, because
+//! then it did something. In one case this hides a tool that did nothing: the body has a
+//! face from the very same tool already, and another tool cuts that face in two.
 
 use heartwood::Body;
 use heartwood::boolean::{Op, intersect, subtract, subtract_all, union_all};
+use heartwood::geom::Surface;
 use heartwood::math::{Aabb, Vec3};
 use heartwood::relate::{Clash, clash};
-use heartwood::topo::{CheckError, EdgeId, FaceId};
+use heartwood::topo::{CheckError, EdgeId, Face, FaceId};
+use std::collections::HashSet;
 
 pub use heartwood::boolean::BooleanError;
 
@@ -17,6 +23,7 @@ pub use heartwood::boolean::BooleanError;
 /// An intersection keeps what all of them have in common.
 pub fn combine(a: &Body, others: &[Body], op: Op) -> Result<Body, BooleanError> {
     match (op, others) {
+        (Op::Subtract, [b]) => subtract(a, b),
         (Op::Subtract, _) => subtract_all(a, others),
         (Op::Union, [b]) => heartwood::boolean::union(a, b),
         (Op::Union, _) => {
@@ -38,8 +45,7 @@ pub fn combine(a: &Body, others: &[Body], op: Op) -> Result<Body, BooleanError> 
 /// Says when a cut or an intersection changed nothing or left nothing, and which of the
 /// tools did nothing. `what` is what to call one of them, such as "tool".
 ///
-/// A union is never remarked upon. The question costs about half a microsecond for each
-/// tool, where cutting it takes about thirty.
+/// A union is never remarked upon.
 pub fn remark(a: &Body, others: &[Body], op: Op, result: &Body, what: &str) -> Option<String> {
     if a.is_empty() || others.is_empty() || op == Op::Union {
         return None;
@@ -55,7 +61,10 @@ pub fn remark(a: &Body, others: &[Body], op: Op, result: &Body, what: &str) -> O
         if others.len() == 1 && !same_counts(a, result) {
             return None;
         }
-        let idle = |b: &Body| b.is_empty() || matches!(clash(a, b), Ok(c) if c != Clash::Overlap);
+        let new: HashSet<Key> = result.faces_since(a).filter_map(|f| key(f.1)).collect();
+        let left = |b: &Body| b.faces().any(|f| key(f.1).is_some_and(|k| new.contains(&k)));
+        let apart = |b: &Body| matches!(clash(a, b), Ok(c) if c != Clash::Overlap);
+        let idle = |b: &Body| b.is_empty() || !left(b) && apart(b);
         let idle: Vec<usize> = (0..others.len()).filter(|&i| idle(&others[i])).collect();
         return list(a, others, &idle, what);
     }
@@ -75,8 +84,12 @@ pub fn remark(a: &Body, others: &[Body], op: Op, result: &Body, what: &str) -> O
             ),
         });
     }
-    // Only a body that is as large as before can be the same, and few are without being it.
+    // Only a body that is as large as before, and has no other surfaces, can be the same.
     if !same_counts(a, result) || !same_box(&a.bbox(), &result.bbox()) {
+        return None;
+    }
+    let old: HashSet<Key> = a.faces().filter_map(|f| key(f.1)).collect();
+    if result.faces().any(|f| key(f.1).is_some_and(|k| !old.contains(&k))) {
         return None;
     }
     let inside = |b: &Body| matches!(subtract(a, b), Ok(rest) if rest.is_empty());
@@ -86,6 +99,27 @@ pub fn remark(a: &Body, others: &[Body], op: Op, result: &Body, what: &str) -> O
             place(a)
         )
     })
+}
+
+/// The bits of a surface with a formula. A boolean hands surfaces on as they are, so equal
+/// bits tell that a face comes from the same one. Free-form surfaces have none.
+type Key = [u64; 7];
+
+fn key(f: &Face) -> Option<Key> {
+    let (kind, numbers) = match &f.surface {
+        Surface::Plane(_) => (0, [0.0; 2]),
+        Surface::Cylinder { r, .. } => (1, [*r, 0.0]),
+        Surface::Cone { r, sin, .. } => (2, [*r, *sin]),
+        Surface::Sphere { r, .. } => (3, [*r, 0.0]),
+        Surface::Torus { major, minor, .. } => (4, [*major, *minor]),
+        Surface::Nurbs(_) => return None,
+    };
+    let (o, z) = (f.surface.frame().o, f.surface.frame().z);
+    // The direction of a plane can be turned around, and planes with one origin have it
+    // along different axes.
+    let way = z.x.abs() + 2.0 * z.y.abs() + 4.0 * z.z.abs();
+    let list = [o.x, o.y, o.z, way, numbers[0], numbers[1]].map(|x| (x + 0.0).to_bits());
+    Some([kind, list[0], list[1], list[2], list[3], list[4], list[5]])
 }
 
 fn same_counts(a: &Body, b: &Body) -> bool {
@@ -264,6 +298,25 @@ mod tests {
         assert_eq!(said(&plate, &[rod(100.0, 0.0, 0.0)], Op::Union), None);
         assert_eq!(said(&Body::new(), &[good], Op::Subtract), None);
         assert_eq!(said(&plate, &[], Op::Subtract), None);
+    }
+
+    #[test]
+    fn a_tool_that_leaves_no_face_is_asked_about() {
+        // Two lumps. One tool takes a whole lump away, and one touches the other lump.
+        let lump = |x: f64| block(&at(x, 0.0, 0.0), vec3(5.0, 5.0, 5.0));
+        let both = union_all(&[lump(0.0), lump(20.0)]).unwrap();
+        let cover = block(&at(18.0, -1.0, -1.0), vec3(9.0, 9.0, 9.0));
+        let beside = block(&at(5.0, 0.0, 0.0), vec3(2.0, 5.0, 5.0));
+        assert_eq!(said(&both, std::slice::from_ref(&cover), Op::Subtract), None);
+        let text = said(&both, &[cover, beside], Op::Subtract).unwrap();
+        assert!(text.starts_with("tool 1 of 2"), "{text}");
+        // A cut that keeps the box and the number of faces is no intersection for nothing.
+        let shaft = heartwood::boolean::union(
+            &cylinder(&Frame::WORLD, 4.0, 5.0),
+            &block(&at(-6.0, -1.0, 0.0), vec3(12.0, 2.0, 5.0)),
+        );
+        let round = cylinder(&Frame::WORLD, 6.0, 5.0);
+        assert_eq!(said(&shaft.unwrap(), &[round], Op::Intersect), None);
     }
 
     #[test]

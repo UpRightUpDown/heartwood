@@ -2,14 +2,17 @@
 
 use crate::args::*;
 use crate::body::{operation, tell};
-use crate::fail::{Answer, Fail, bad};
+use crate::fail::{Answer, Fail, bad, call};
 use crate::object::{HwBody, HwBytes, HwReport};
 use crate::types::*;
 use heartwood::boolean::Op;
 use heartwood::hole::{Head, Hole, HoleError};
+use heartwood::math::sin_cos;
+use heartwood::math::vec::vec3;
 use heartwood::sweep::{Profile, extrude_between};
 use heartwood_io::Number;
 use heartwood_io::effect;
+use std::f64::consts::TAU;
 
 impl From<HoleError> for Fail {
     fn from(e: HoleError) -> Fail {
@@ -95,6 +98,32 @@ pub extern "C" fn hw_hole(
         let result = effect::combine(&body, &tools, operation(HW_SUBTRACT)?)
             .map_err(|e| tell(e, &body, &tools))?;
         let note = effect::remark(&body, &tools, Op::Subtract, &result, "hole");
+        let note = note.filter(|_| !result.is_empty()).map(|text| {
+            // The usual reason is a place at the wrong side of the body.
+            text + ". A hole starts at its place and goes against the z axis of its frame, which \
+                    is down for a point"
+        });
         Ok((result, note))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_round_points(
+    center: In<HwVec3>,
+    radius: f64,
+    start: f64,
+    count: usize,
+    out: OutList<HwVec3>,
+) -> HwStatus {
+    call(|| {
+        let c = point(center.get("the center")?, "the center")?;
+        let (radius, start) = (size(radius, "the radius")?, finite(start, "the start")?);
+        // SAFETY: the header asks for `count` places.
+        let mut room = unsafe { out.room(count, "the array")? };
+        for i in 0..count {
+            let (s, k) = sin_cos(start + TAU * i as f64 / count as f64);
+            room.push((c + vec3(k, s, 0.0) * radius).into());
+        }
+        Ok(())
     })
 }

@@ -409,7 +409,8 @@ fn functions() -> Vec<Entry> {
         (_ _ _ _ _):
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
             hw_tag_faces hw_step_bytes hw_step_save hw_boolean hw_subtract_all
-            hw_group_clashes hw_report_runs hw_tube hw_find_faces hw_find_edges;
+            hw_group_clashes hw_report_runs hw_tube hw_find_faces hw_find_edges
+            hw_round_points;
         (_ _ _ _ _ _):
             hw_audit_boolean hw_edge_line hw_section_line hw_report_before;
         (_ _ _ _ _ _ _):

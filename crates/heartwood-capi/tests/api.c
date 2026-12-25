@@ -919,6 +919,7 @@ static void holes(void) {
     HwBytes *notes;
     HwHole h = {4, 0, 0, 0, 0, 0};
     HwFrame places[2];
+    HwVec3 ring[4];
     places[0] = at(5, 5, 6);
     places[1] = at(15, 5, 6);
     OK(hw_block(NULL, 20, 10, 6, &plate));
@@ -952,6 +953,11 @@ static void holes(void) {
     OK(hw_free(b));
     OK(hw_free(plate));
 
+    OK(hw_round_points(&places[0].origin, 2, PI / 2, 4, ring));
+    NEAR(ring[0].x, 5, 1e-15);
+    NEAR(ring[0].y, 7, 1e-15);
+    NEAR(ring[1].x, 3, 1e-15);
+    NEAR(ring[3].z, 6, 0);
     OK(hw_tube(NULL, 5, 4, 10, &b));
     NEAR(volume(b), 90 * PI, 1e-9);
     OK(hw_free(b));

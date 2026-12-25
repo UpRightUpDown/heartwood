@@ -38,10 +38,11 @@ pub extern "C" fn hw_picture(
     make(out, || {
         // SAFETY: the header asks for `count` bodies.
         let list = copies(unsafe { list.slice(count, "the array of bodies")? }, "body")?;
-        let mut view =
-            options.maybe("the options")?.map_or_else(|| Ok(View::default()), |o| view(&o))?;
+        let options = options.maybe("the options")?;
+        let mut view = options.as_ref().map_or_else(|| Ok(View::default()), view)?;
+        let given = options.is_some_and(|o| (o.up.x, o.up.y, o.up.z) != (0.0, 0.0, 0.0));
         // Seen from above, the usual upward direction is no direction in the picture.
-        if view.up.cross(view.from).norm() <= 1e-9 * view.up.norm() * view.from.norm() {
+        if !given && view.up.cross(view.from).norm() <= 1e-9 * view.up.norm() * view.from.norm() {
             view.up = Vec3::Y;
         }
         match picture(&list, &view)? {

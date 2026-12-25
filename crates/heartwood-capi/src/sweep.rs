@@ -119,7 +119,12 @@ fn add(draw: &mut Draw, steps: &[HwDraw], i: usize, start: &mut Start) -> Answer
     };
     let [a, b, c, d, e, f, g] = s.v;
     let rounded = steps.get(i + 1).is_some_and(|s| s.kind == HW_DRAW_ROUND);
+    // The words are only put together when something is wrong.
     let named = |what: &str| format!("the {what} of {}", explain::step(s));
+    let length = |x: f64, what: &str| match x > TOL && x <= REACH {
+        true => Ok(x),
+        false => size(x, &named(what)),
+    };
     match s.kind {
         HW_DRAW_MOVE_TO if rounded && draw.position().is_none() => {
             let c = round(steps, i, last_point(steps, i))?;
@@ -160,15 +165,15 @@ fn add(draw: &mut Draw, steps: &[HwDraw], i: usize, start: &mut Start) -> Answer
             draw.arc_to((a, b), (c, d), turn);
         }
         HW_DRAW_ARC_RADIUS => {
-            size(c, &named("radius"))?;
+            length(c, "radius")?;
             draw.arc_with_radius((a, b), c, turn, d != 0.0);
         }
         HW_DRAW_TANGENT_ARC_TO => {
             draw.tangent_arc_to((a, b));
         }
         HW_DRAW_ELLIPSE_ARC_TO => {
-            size(c, &named("first radius"))?;
-            size(d, &named("second radius"))?;
+            length(c, "first radius")?;
+            length(d, "second radius")?;
             draw.ellipse_arc_to((a, b), (c, d), e, (f, g), turn);
         }
         HW_DRAW_CLOSE => {
@@ -181,11 +186,11 @@ fn add(draw: &mut Draw, steps: &[HwDraw], i: usize, start: &mut Start) -> Answer
             draw.close();
         }
         HW_DRAW_CIRCLE => {
-            draw.circle((a, b), size(c, &named("radius"))?);
+            draw.circle((a, b), length(c, "radius")?);
         }
         HW_DRAW_ELLIPSE => {
-            size(c, &named("first radius"))?;
-            size(d, &named("second radius"))?;
+            length(c, "first radius")?;
+            length(d, "second radius")?;
             draw.ellipse((a, b), (c, d), e);
         }
         HW_DRAW_RECTANGLE => {
@@ -194,7 +199,7 @@ fn add(draw: &mut Draw, steps: &[HwDraw], i: usize, start: &mut Start) -> Answer
         }
         HW_DRAW_ROUNDED_RECTANGLE => {
             sides(s)?;
-            size(e, &named("radius"))?;
+            length(e, "radius")?;
             let most = 0.5 * (c - a).abs().min((d - b).abs());
             if e > most + TOL {
                 let text = format_args!(
@@ -208,7 +213,7 @@ fn add(draw: &mut Draw, steps: &[HwDraw], i: usize, start: &mut Start) -> Answer
             draw.rounded_rectangle((a, b), (c, d), e);
         }
         HW_DRAW_SLOT => {
-            draw.slot((a, b), (c, d), size(e, &named("radius"))?);
+            draw.slot((a, b), (c, d), length(e, "radius")?);
         }
         HW_DRAW_REGULAR_POLYGON => regular(draw, s)?,
         k => return bad(format_args!("step {i} has the unknown kind {k}")),
@@ -232,7 +237,9 @@ fn back(steps: &[HwDraw], i: usize) -> bool {
 /// Refuses a rectangle without a width or a height.
 fn sides(s: &HwDraw) -> Answer {
     for (side, what) in [(s.v[2] - s.v[0], "width"), (s.v[3] - s.v[1], "height")] {
-        size(side.abs(), &format!("the {what} of {}", explain::step(s)))?;
+        if !(side.abs() > TOL) {
+            size(side.abs(), &format!("the {what} of {}", explain::step(s)))?;
+        }
     }
     Ok(())
 }

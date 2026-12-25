@@ -260,6 +260,12 @@ HW_API HwStatus hw_place(const HwBody *body, const HwFrame *frame, HwBody **out)
  * square and of one length again. */
 HW_API HwStatus hw_transform(const HwBody *body, const HwTransform *transform, HwBody **out);
 
+/* Points that share a circle around `center`, level with it, such as the bolts of a
+ * flange. The first one lies in the direction `start` from the x axis, and the others
+ * follow against the clock. `out` has `count` entries. */
+HW_API HwStatus hw_round_points(const HwVec3 *center, double radius, double start, size_t count,
+                                HwVec3 *out);
+
 /* ------------------------------------------------------------------- sweeps */
 
 /* One step of a drawing. Make steps with the functions below. */
@@ -773,7 +779,7 @@ typedef struct HwPictureOptions {
     uint32_t width, height;
     /* The direction from the bodies to the eye. */
     HwVec3 from;
-    /* What points up in the picture. */
+    /* What points up in the picture. Zero stands for z, or for y in a view along z. */
     HwVec3 up;
 } HwPictureOptions;
 /* A picture of some bodies in the format PNG, with a transparent background. */
