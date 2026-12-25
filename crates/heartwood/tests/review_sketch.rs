@@ -5,7 +5,7 @@
 
 use heartwood::math::Frame;
 use heartwood::sketch::*;
-use heartwood::sweep::Profile;
+use heartwood::sweep::{Profile, Shape};
 use std::f64::consts::PI;
 
 const W: Frame = Frame::WORLD;
@@ -86,4 +86,68 @@ fn an_arc_that_nearly_vanishes_does_not_take_the_profile_with_it() {
     let p = d.build().unwrap();
     let area = |d: f64| offset(&p, d).unwrap().map_or(0.0, |q| q.area());
     close(&[area(-1.0 + 0.8e-7)], &[area(-1.0 + 3e-7)], 1e-5);
+}
+
+/// How far the arcs of a profile are from the circle around the origin with this radius.
+fn off_circle(p: &Profile, radius: f64) -> f64 {
+    let mut worst = 0.0f64;
+    for s in p.wires().flat_map(|w| w.0) {
+        if let Shape::Arc { c, r, .. } = s.shape {
+            worst = worst.max(c.norm() + (r - radius).abs());
+        }
+    }
+    worst
+}
+
+#[test]
+#[ignore = "two arcs of one circle are joined with a centre that is 0.0002 mm away"]
+fn a_circle_stays_in_place_when_a_corner_pokes_into_it() {
+    // The corner of a triangle reaches 1.3e-7 into a circle with a radius of 500.
+    let mut s = Sketch::on(W);
+    s.circle((0.0, 0.0), 500.0);
+    let (sn, cs) = (0.6, 0.8);
+    let at = |x: f64, y: f64| (x * cs - y * sn, x * sn + y * cs);
+    let c = [at(500.0 - 1.3e-7, 0.0), at(1000.0, 700.0), at(1000.0, -700.0)];
+    for i in 0..3 {
+        s.line(c[i], c[(i + 1) % 3]);
+    }
+    let off = off_circle(&s.regions().unwrap().joined().unwrap(), 500.0);
+    assert!(off < 1e-6, "{off}");
+}
+
+#[test]
+#[ignore = "an ellipse vanishes, because a piece of 2e-7 mm of it counts as all of it"]
+fn an_ellipse_beside_the_corner_of_a_rectangle_stays() {
+    let a = Profile::on(W).ellipse((0.0, 0.0), (3.0, 4.0), 0.0).build().unwrap();
+    let c = [(3.0, 2e-7), (9.0, 2e-7), (9.0, 1.0), (3.0, 1.0)];
+    let b = Profile::on(W).polygon(&c).build().unwrap();
+    let both = combine(&a, &b, Combine::Union).unwrap().unwrap();
+    close(&[both.area()], &[12.0 * PI + 6.0], 1e-5);
+}
+
+#[test]
+#[ignore = "a line that touches an ellipse comes back bent by a millimetre"]
+fn a_line_that_touches_an_ellipse_stays_straight() {
+    let mut s = Sketch::on(W);
+    s.ellipse((0.0, 0.0), (5.0, 2.0), 0.0);
+    s.line((-5.0, 2.0 - 3.4693912955952766e-8), (5.0, 2.0 + 3.821519145165343e-8));
+    let r = s.regions().unwrap();
+    for p in r.pieces().filter(|p| p.from.iter().any(|f| f.curve == 1)) {
+        for q in [p.segment.a, p.segment.b] {
+            assert!((q.y - 2.0).abs() < 1e-6, "{q:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "two circles that differ by 1e-7 mm give a profile with a negative area"]
+fn a_hole_is_not_put_between_two_circles_that_are_nearly_one() {
+    // Circles whose centres are 1.3e-7 apart. The hole lies in both. A place just left
+    // of it is in the sliver between them, if the two are ordered by where they are.
+    let mut d = Profile::on(W);
+    d.circle((0.0, 0.0), 4500.000000043256).circle((0.0, 0.0), 2250.0);
+    let a = d.build().unwrap();
+    let b = Profile::on(W).circle((-1.3e-7, 0.0), 4499.9999999566935).build().unwrap();
+    let left = combine(&a, &b, Combine::Subtract).unwrap().map_or(0.0, |p| p.area());
+    assert!((0.0..0.01).contains(&left), "{left}");
 }
