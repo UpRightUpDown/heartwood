@@ -1,6 +1,6 @@
 //! Free-form surfaces that touch others, or nearly do.
 
-use heartwood::audit::{audit_body, audit_boolean};
+use heartwood::audit::{Rng, audit_body, audit_boolean};
 use heartwood::boolean::{Op, boolean};
 use heartwood::convert::to_nurbs;
 use heartwood::geom::Surface;
@@ -232,6 +232,162 @@ fn a_cusp_is_a_point_where_two_curves_end() {
                 assert!(cuts.len() < 100, "{} pieces, bow {bow} at size {size}", cuts.len());
             }
         }
+    }
+}
+
+/// Next to a place where two sheets only nearly touch, a point of the curve could
+/// slide to another branch or off both sheets. That was up to 170 tolerances.
+#[test]
+fn a_curve_through_a_place_of_contact_stays_within_tolerance() {
+    let hill = [(2, 0, 0.1), (1, 1, -0.15), (0, 2, 0.12), (2, 1, 0.05)];
+    // Tips that end a little above the other sheet.
+    let tip = |a, b, bow, lean| vec![(2, 0, a), (0, 5, b), (1, 1, lean), (0, 2, bow), (0, 0, 0.8 * TOL)];
+    // Two curves that cross at a very small angle, with the sheets a little apart
+    // there.
+    let (a, b) = ([0.36671, 0.0687, -0.06278], [0.36716, 0.08887, -0.07577]);
+    let mut pair = vec![(2, 0, 1.0), (0, 0, -1.2 * TOL)];
+    for i in 0..3 {
+        pair.extend([(1, i, a[i]), (1, i, b[i])]);
+        pair.extend((0..3).map(|j| (0, i + j, a[i] * b[j])));
+    }
+    for terms in [tip(0.7425, -0.6232, -8.1e-7, 1.25e-3), tip(0.3358, -0.4356, -6.2e-6, -6.8e-7), pair] {
+        let bent = |t: &[(usize, usize, f64)]| [&hill[..], t].concat();
+        for (upper, lower) in [
+            (sheet(&graph(&bent(&terms), 1.0)), sheet(&graph(&hill, 1.0))),
+            (sheet(&graph(&terms, 1.0)), Surface::Plane(Frame::from_z(Point::ZERO, Vec3::Z))),
+        ] {
+            for (a, b) in [(&upper, &lower), (&lower, &upper)] {
+                let (curves, _) = meets(a, b, 1.0);
+                assert!(!curves.is_empty());
+                for c in &curves {
+                    let mut cuts = Default::default();
+                    c.curve.smooth_cuts(c.t0, c.t1, &mut cuts);
+                    for w in cuts.windows(2) {
+                        for i in 0..=16 {
+                            let p = c.curve.eval(w[0] + (w[1] - w[0]) * i as f64 / 16.0);
+                            let off = a.dist(p).abs().max(b.dist(p).abs());
+                            assert!(off < TOL, "{off:e} off at {p:?}, {terms:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The product of two sums of `c x^i y^j`.
+fn times(a: &[(usize, usize, f64)], b: &[(usize, usize, f64)]) -> Vec<(usize, usize, f64)> {
+    let part = |&(i, j, c): &(usize, usize, f64)| b.iter().map(move |&(k, l, d)| (i + k, j + l, c * d));
+    a.iter().flat_map(part).collect()
+}
+
+/// Cuts the sheet `z = hill + f` with the sheet `z = hill`, and judges the answer by
+/// the signs of `f` on a grid.
+///
+/// The curves have to pass an odd number of times between neighbours on the grid
+/// with different signs, and an even number of times between neighbours with the
+/// same sign. This holds for any answer that has every branch, no matter how it
+/// joins the branches within the tolerance. And every point of a curve has to lie
+/// on both sheets.
+fn judge(f: &[(usize, usize, f64)], hill: &[(usize, usize, f64)], turn: &Transform) {
+    const N: usize = 40;
+    let at = |i: usize| -0.987 + 1.97 * i as f64 / N as f64;
+    let value = |x: f64, y: f64| -> f64 {
+        f.iter().map(|&(i, j, c)| c * x.powi(i as i32) * y.powi(j as i32)).sum()
+    };
+    let upper = sheet(&graph(&[hill, f].concat(), 1.0).transformed(turn));
+    let lower = match hill {
+        [] => planes(1.0).map(|p| p.transformed(turn).0).to_vec(),
+        _ => vec![sheet(&graph(hill, 1.0).transformed(turn))],
+    };
+    let back = turn.inverse();
+    for (a, b) in lower.iter().flat_map(|l| [(&upper, l), (l, &upper)]) {
+        let (curves, _) = meets(a, b, 1.0);
+        // How often the curves pass each step of the grid to the right and up, and
+        // which places of the grid they come too close to for a judgement.
+        let mut passed = vec![[0; 2]; (N + 1) * (N + 1)];
+        let mut close = vec![false; (N + 1) * (N + 1)];
+        for c in &curves {
+            let mut cuts = Default::default();
+            c.curve.smooth_cuts(c.t0, c.t1, &mut cuts);
+            let mut last = back.point(c.curve.eval(c.t0));
+            for (w, k) in cuts.windows(2).flat_map(|w| (1..=32).map(move |k| (w, k))) {
+                let p = c.curve.eval(w[0] + (w[1] - w[0]) * k as f64 / 32.0);
+                let off = a.dist(p).abs().max(b.dist(p).abs());
+                assert!(off <= TOL, "{off:e} off at {p:?} for {f:?} on {hill:?}");
+                let p = back.point(p);
+                for (axis, from, to) in [(0, last, p), (1, vec3(last.y, last.x, 0.0), vec3(p.y, p.x, 0.0))] {
+                    for j in (0..=N).filter(|&j| (from.y < at(j)) != (to.y < at(j))) {
+                        let x = from.x + (to.x - from.x) * (at(j) - from.y) / (to.y - from.y);
+                        let place = |i: usize| if axis == 0 { j * (N + 1) + i } else { i * (N + 1) + j };
+                        (0..=N).filter(|&i| (x - at(i)).abs() < 1e-3).for_each(|i| close[place(i)] = true);
+                        if let Some(i) = (0..N).find(|&i| at(i) <= x && x < at(i + 1)) {
+                            passed[place(i)][axis] += 1;
+                        }
+                    }
+                }
+                last = p;
+            }
+        }
+        for k in 0..passed.len() {
+            let (i, j) = (k % (N + 1), k / (N + 1));
+            for (axis, next, (i2, j2)) in [(0, k + 1, (i + 1, j)), (1, k + N + 1, (i, j + 1))] {
+                if i2 > N || j2 > N || close[k] || close[next] {
+                    continue;
+                }
+                let (v, w) = (value(at(i), at(j)), value(at(i2), at(j2)));
+                if v.abs().min(w.abs()) > 3.0 * TOL {
+                    let (n, odd) = (passed[k][axis], (v > 0.0) != (w > 0.0));
+                    assert!(
+                        (n % 2 == 1) == odd,
+                        "{n} curves from ({}, {}) to ({}, {}), where the gap goes from {v:e} to {w:e}, for {f:?} on {hill:?}",
+                        at(i), at(j), at(i2), at(j2)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Sheets that touch another one in all sorts of ways, or nearly do: powers of
+/// different degrees, contact along a curve with a gap that changes, and two
+/// curves that cross or run beside each other.
+#[test]
+fn sheets_that_nearly_touch_lose_no_branch() {
+    for case in 0..30 {
+        let mut rng = Rng::new(7_000 + case);
+        let mut u = |a: f64, b: f64| a + (b - a) * rng.unit();
+        let lift = [0.0, 0.3, -0.8, 1.2, -2.0, 10.0, -1e3][u(0.0, 7.0) as usize] * TOL;
+        let mut f = match case % 3 {
+            0 => {
+                let (m, n) = (2 + u(0.0, 4.0) as usize, 2 + u(0.0, 4.0) as usize);
+                let mut small = || u(-1.0, 1.0) * 10f64.powf(u(-9.0, -1.0));
+                let (lean, bow) = (small(), small());
+                vec![(m, 0, u(0.1, 1.0)), (0, n, u(-1.0, 1.0)), (1, 1, lean), (0, 2, bow)]
+            }
+            1 => {
+                let k = 10f64.powf(u(-2.0, 0.5));
+                let w = [(1, 0, 1.0), (0, 0, u(-0.3, 0.3)), (0, 1, u(-0.4, 0.4)), (0, 2, u(-0.3, 0.3)), (0, 3, u(-0.3, 0.3))];
+                let mut f = times(&w.map(|(i, j, c)| (i, j, k * c)), &w);
+                let gap = 10f64.powf(u(-1.0, 3.0)) * TOL;
+                f.extend((1..4).map(|j| (0, j, gap * u(-1.0, 1.0))));
+                f
+            }
+            _ => {
+                let a = [(1, 0, 1.0), (0, 0, u(-0.4, 0.4)), (0, 1, u(-0.6, 0.6)), (0, 2, u(-0.5, 0.5))];
+                let apart = 10f64.powf(u(-7.0, 0.0));
+                let b = a.map(|(i, j, c)| (i, j, if i == 0 { c + apart * u(-0.5, 0.5) } else { c }));
+                times(&a, &b)
+            }
+        };
+        f.push((0, 0, lift));
+        let hill = [(2, 0), (1, 1), (0, 2), (2, 1), (0, 3), (3, 0)].map(|(i, j)| (i, j, u(-0.2, 0.2)));
+        let turn = Transform::rotate(
+            vec3(0.1, 0.2, 0.3),
+            vec3(u(-0.5, 0.5), u(-0.5, 0.5), u(0.1, 1.0)),
+            u(0.0, 6.0),
+        );
+        judge(&f, if case % 2 == 0 { &hill } else { &[] }, &turn);
     }
 }
 

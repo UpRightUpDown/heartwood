@@ -31,6 +31,7 @@ use crate::geom::Surface;
 use crate::geom::nurbs::NurbsSurface;
 use crate::math::{Aabb, Point, Vec2, Vec3};
 use cells::{Fail, Tracer};
+use contact::STRAIGHT;
 use other::{Against, Smooth};
 use side::Side;
 use smallvec::SmallVec;
@@ -61,6 +62,14 @@ pub struct FreeLine {
     /// parameters has no effect, that one jumps.
     pub uv: [Vec<Vec2>; 2],
     pub closed: bool,
+    /// The ways from one point to the next that lead through a place where the
+    /// surfaces touch, by the number of the point before. The cubic between the
+    /// points is within tolerance of both surfaces there, and it is no use to
+    /// look for something closer.
+    pub held: Vec<u32>,
+    /// The unit direction of the line at the ends of those ways, and zero at the
+    /// other points. Empty when there are no such ways.
+    pub toward: Vec<Vec3>,
 }
 
 /// A point where the surfaces touch and branches meet.
@@ -110,14 +119,19 @@ type Border = ((f64, f64), (f64, f64));
 const BEYOND: f64 = 100.0;
 
 /// Directions of the small shift that takes the model out of any special
-/// position, and its size compared to the first one.
-const SHIFTS: [(Vec3, f64); 6] = [
-    (Vec3::new(0.5377, 0.6121, 0.5798), 1.0),
-    (Vec3::new(-0.3301, 0.4517, 0.8288), 1.7),
-    (Vec3::new(0.7713, -0.5179, 0.3699), 0.6),
-    (Vec3::new(0.2917, 0.8063, -0.5146), 3.1),
-    (Vec3::new(-0.6673, -0.1411, 0.7313), 5.3),
-    (Vec3::new(0.4409, -0.7927, -0.4211), 0.3),
+/// position, its size compared to the first one, and how straight an arm has to
+/// run into a place of contact, by the cosine of the angle.
+///
+/// The surfaces are within tolerance everywhere on the way of an arm, whatever
+/// its angle. So a bend there is no fault, only a shape that is a little less
+/// good, and it is allowed when nothing better was found.
+const SHIFTS: [(Vec3, f64, f64); 6] = [
+    (Vec3::new(0.5377, 0.6121, 0.5798), 1.0, STRAIGHT),
+    (Vec3::new(-0.3301, 0.4517, 0.8288), 1.7, STRAIGHT),
+    (Vec3::new(0.7713, -0.5179, 0.3699), 0.6, 0.9),
+    (Vec3::new(0.2917, 0.8063, -0.5146), 3.1, 0.8),
+    (Vec3::new(-0.6673, -0.1411, 0.7313), 5.3, 0.65),
+    (Vec3::new(0.4409, -0.7927, -0.4211), 0.3, 0.5),
 ];
 
 /// Intersects a NURBS surface with another surface.
@@ -235,7 +249,8 @@ pub(super) fn trace_within(
     let local = Aabb { min: near.min - origin, max: near.max - origin };
     let mut t = Tracer::new(side, other, local, tol, noise);
     t.stop_at_area = stop_at_area;
-    for (way, size) in SHIFTS {
+    for (way, size, straight) in SHIFTS {
+        t.straight = straight;
         let got =
             t.run(&pairs, way * (step * size)).and_then(|()| t.curves(100.0 * step + 1e-9 * far));
         match got {

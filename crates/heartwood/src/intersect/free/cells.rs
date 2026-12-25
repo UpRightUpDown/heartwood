@@ -119,6 +119,9 @@ pub struct Pair {
     /// Bound on how much the direction of the intersection changes, in radian.
     pub turn: f64,
     pub level: Level,
+    /// The number of the place that this is a part of, if that place borders on
+    /// both sides though no branch runs into it, or else zero.
+    pub place: u32,
 }
 
 /// A place where branches meet or end because the surfaces touch there.
@@ -267,9 +270,19 @@ pub struct Tracer<'a> {
     pub leaves: Vec<Pair>,
     /// Pairs in which the surfaces touch within tolerance, or nearly do.
     pub near: Vec<Pair>,
+    /// For each place that borders on both sides though no branch runs into it,
+    /// whether a branch has to be found there. At the border of a surface or of the
+    /// region it can lie outside.
+    pub owed: Vec<bool>,
+    /// Which arcs belong to loops that do not count, see `trim_loops`. The arcs
+    /// after these all count.
+    pub idle: Vec<bool>,
     /// Search whole patch sides for knots at once. This takes longer than to
     /// look only where a pair needs them, but then every knot is found once.
     pub thorough: bool,
+    /// How straight an arm has to run into a place that was looked at closely, by
+    /// the cosine of the angle.
+    pub straight: f64,
     /// Give up where the surfaces seem to be the same.
     pub stop_at_area: bool,
     /// How many leaves have their arcs.
@@ -300,7 +313,10 @@ impl<'a> Tracer<'a> {
             arcs: Vec::new(),
             leaves: Vec::new(),
             near: Vec::new(),
+            owed: Vec::new(),
+            idle: Vec::new(),
             thorough: false,
+            straight: 1.0,
             stop_at_area: true,
             joined: 0,
             lines: Vec::new(),
@@ -318,6 +334,8 @@ impl<'a> Tracer<'a> {
         self.arcs.clear();
         self.leaves.clear();
         self.near.clear();
+        self.owed.clear();
+        self.idle.clear();
         self.joined = 0;
         self.lines.clear();
         self.index.clear();
@@ -339,7 +357,7 @@ impl<'a> Tracer<'a> {
             };
             let part = [u, v, s, t];
             let level = Level::Rough;
-            stack.push(Pair { a, b, part, axis: 0, folded: false, turn: 0.0, level });
+            stack.push(Pair { a, b, part, axis: 0, folded: false, turn: 0.0, level, place: 0 });
             self.explore(&mut stack)?;
         }
         loop {

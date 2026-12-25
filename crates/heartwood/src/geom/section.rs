@@ -30,10 +30,10 @@ pub struct SectionCurve {
     pub(crate) feet: Vec<[Vec2; 2]>,
     /// The last node repeats the first.
     pub closed: bool,
-    /// The surfaces touch at the first and at the last node. The normals say
-    /// little about the curve there, so the cubic next to such a node is kept
-    /// so short that it is exact by itself.
-    pub(crate) touch: [bool; 2],
+    /// The pieces between nodes in which the cubic stands as it is, by the
+    /// number of the node before, in rising order. The surfaces touch there or
+    /// nearly do, so their normals say little about where the curve is.
+    pub(crate) held: Vec<u32>,
 }
 
 impl SectionCurve {
@@ -41,7 +41,7 @@ impl SectionCurve {
     /// be close enough together that the tangent turns by well under a right
     /// angle between neighbours. A closed curve repeats its first point.
     pub fn new(a: Surface, b: Surface, points: &[Point], closed: bool) -> SectionCurve {
-        SectionCurve::build(a, b, points, closed, |_| None)
+        SectionCurve::build(a, b, points, closed, |_| (None, None), &[])
     }
 
     /// The same for a branch that was traced on free-form surfaces.
@@ -52,16 +52,19 @@ impl SectionCurve {
         let feet: Vec<_> = (0..l.points.len())
             .map(|i| [inside(&a, &l.uv[0], i), inside(&b, &l.uv[1], i)])
             .collect();
-        SectionCurve::build(a, b, &l.points, l.closed, |i| Some(feet[i]))
+        let toward = |i: usize| l.toward.get(i).copied().filter(|d| *d != Vec3::ZERO);
+        SectionCurve::build(a, b, &l.points, l.closed, |i| (Some(feet[i]), toward(i)), &l.held)
     }
 
-    /// `known` tells where a point is on free-form surfaces.
+    /// `known` tells where a point is on free-form surfaces, and the direction of
+    /// the curve where the normals do not give it.
     fn build(
         a: Surface,
         b: Surface,
         points: &[Point],
         closed: bool,
-        known: impl Fn(usize) -> Option<[Vec2; 2]>,
+        known: impl Fn(usize) -> (Option<[Vec2; 2]>, Option<Vec3>),
+        held: &[u32],
     ) -> SectionCurve {
         let n = points.len();
         assert!(n >= 2, "an intersection curve needs two points");
@@ -92,14 +95,15 @@ impl SectionCurve {
             };
             let chord = next - prev;
             let mut p = points[i];
+            let (at, toward) = known(i);
             let x = if free {
                 let last = feet.last().copied();
-                let mut f = known(i).unwrap_or_else(|| {
+                let mut f = at.unwrap_or_else(|| {
                     [(&a, 0), (&b, 1)].map(|(s, k)| foot(s, p, last.map(|l: [Vec2; 2]| l[k])))
                 });
                 let normal = |s: &Surface, uv: Vec2| s.near_from(p, &mut Some(uv)).1;
                 let mut x = normal(&a, f[0]).cross(normal(&b, f[1]));
-                if i > 0 && i + 1 < n && x.norm() > 1e-6 {
+                if i > 0 && i + 1 < n && x.norm() > 1e-6 && toward.is_none() {
                     let mut exact = Some(f);
                     let (q, na, nb) = slide(&a, &b, p, chord, chord.norm(), &mut exact);
                     if let Some(at) = exact {
@@ -115,18 +119,36 @@ impl SectionCurve {
             } else {
                 a.normal(p).cross(b.normal(p))
             };
-            let d = if x.norm() > 1e-6 {
-                if x.dot(chord) < 0.0 { -x.unit() } else { x.unit() }
-            } else {
-                chord.unit()
+            let d = match toward {
+                Some(d) => d,
+                None if x.norm() > 1e-6 && x.dot(chord) < 0.0 => -x.unit(),
+                None if x.norm() > 1e-6 => x.unit(),
+                None => chord.unit(),
             };
             nodes.push(Node { t, p, d });
         }
-        let mut c = SectionCurve { a, b, nodes, feet, closed, touch: [false; 2] };
+        let mut c = SectionCurve { a, b, nodes, feet, closed, held: held.to_vec() };
         if !closed {
-            c.touch = [c.refine_end(false), c.refine_end(true)];
+            for (last, given) in [(false, c.is_held(0)), (true, c.is_held(n - 2))] {
+                let before = c.nodes.len();
+                if !given && c.refine_end(last) {
+                    let new = (c.nodes.len() - before) as u32;
+                    let end = if last { c.nodes.len() as u32 - 2 } else { 0 };
+                    if !last {
+                        c.held.iter_mut().for_each(|k| *k += new);
+                    }
+                    if let Err(at) = c.held.binary_search(&end) {
+                        c.held.insert(at, end);
+                    }
+                }
+            }
         }
         c
+    }
+
+    /// Whether the cubic stands as it is after node `i`.
+    fn is_held(&self, i: usize) -> bool {
+        self.held.binary_search(&(i as u32)).is_ok()
     }
 
     /// Where the surfaces touch in an end node, takes the direction of the
@@ -271,8 +293,8 @@ impl SectionCurve {
     /// How far rounding can move the points between the two nodes around `t`.
     /// It is more where the surfaces cross at a small angle.
     pub(crate) fn noise(&self, t: f64) -> f64 {
-        let (i, n) = (self.locate(self.wrap(t)), self.nodes.len());
-        if self.touch[0] && i == 0 || self.touch[1] && i + 2 == n {
+        let i = self.locate(self.wrap(t));
+        if self.is_held(i) {
             return 0.0;
         }
         let at = |k: usize| {
@@ -393,12 +415,12 @@ impl SectionCurve {
         // The nodes are on the curve already, and are asked for most often.
         for k in [i, i + 1] {
             if self.nodes[k].t == t {
-                let inner = !(self.touch[0] && k == 0 || self.touch[1] && k + 1 == n);
-                return (self.nodes[k].p, self.nodes[k].d, self.feet.get(k).copied().filter(|_| inner));
+                let exact = !loose(&self.held, self.closed, n, k);
+                return (self.nodes[k].p, self.nodes[k].d, self.feet.get(k).copied().filter(|_| exact));
             }
         }
         let (h, dh, ddh) = self.guess(t);
-        if self.touch[0] && t < self.nodes[1].t || self.touch[1] && t > self.nodes[n - 2].t {
+        if self.is_held(i) {
             return (h, dh, None);
         }
         let mut feet = self.feet_at(t);
@@ -432,7 +454,7 @@ impl SectionCurve {
                 .collect(),
             feet: self.feet.clone(),
             closed: self.closed,
-            touch: self.touch,
+            held: self.held.clone(),
         }
     }
 
@@ -472,9 +494,26 @@ impl SectionCurve {
     }
 }
 
+/// The direction at one end of a parabola with this chord that has the direction
+/// `d` at the other end.
+pub(crate) fn mirror(chord: Vec3, d: Vec3) -> Vec3 {
+    chord.try_unit().map_or(d, |e| e * (2.0 * e.dot(d)) - d)
+}
+
+/// Whether the node `i` of `n` has nothing but held pieces beside it.
+fn loose(held: &[u32], closed: bool, n: usize, i: usize) -> bool {
+    let is = |k: usize| held.binary_search(&(k as u32)).is_ok();
+    if held.is_empty() {
+        return false;
+    }
+    let before = if i > 0 { is(i - 1) } else { !closed || is(n - 2) };
+    let after = if i + 1 < n { is(i) } else { !closed || is(0) };
+    before && after
+}
+
 /// The cubic between two nodes at the parameter `t` past the first one, and its
 /// first two derivatives.
-fn cubic(a: &Node, b: &Node, t: f64) -> (Point, Vec3, Vec3) {
+pub(crate) fn cubic(a: &Node, b: &Node, t: f64) -> (Point, Vec3, Vec3) {
     let h = (b.t - a.t).max(1e-300);
     let s = t / h;
     let (d0, d1) = (a.d * h, b.d * h);

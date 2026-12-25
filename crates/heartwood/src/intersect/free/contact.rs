@@ -7,24 +7,27 @@
 //!
 //! Two surfaces that are given to within a tolerance meet for certain only
 //! where one gets to both sides of the other by more than that. So a place
-//! without arms counts as a meeting only when it borders on both sides. On one
+//! without arms counts as a meeting only when it borders on both sides. Then
+//! there has to be a branch in it, and a closer look has to find one. On one
 //! side the surfaces merely touch, in a point, along a curve or over an area,
 //! and nothing is reported but a point of it.
 //!
 //! A place with arms is replaced by something simple when the surfaces are
 //! within tolerance all the way: two arms that go straight on are joined, and
 //! others meet in one node. This covers crossings, cusps, tips and contact of
-//! any order, without telling them apart. Where nothing simple fits, the pairs
-//! are looked at more closely. In the end that means down to rounding error.
-//! There the moved surfaces only touch by accident, and another small shift
-//! takes them apart.
+//! any order, without telling them apart. A loop that leaves the place and
+//! comes back, and has nothing beyond the tolerance inside it, belongs to the
+//! place and is dropped. Where nothing simple fits, the pairs are looked at
+//! more closely. In the end that means down to rounding error. There the moved
+//! surfaces only touch by accident, and another small shift takes them apart.
 
 use super::cells::{Arc, End, FINEST, Fail, LINK, Level, NODE, Node, Pair, Tracer, overlaps};
+use super::curves::Step;
 use super::gap::Gap;
 use super::other::Against;
 use super::side::{Cell, Side};
-use crate::geom::Surface;
-use crate::math::{Point, Vec3, vec::vec2};
+use crate::geom::{Surface, section as curve};
+use crate::math::{Aabb, Point, Vec3, vec::vec2};
 use smallvec::SmallVec;
 
 /// How far an arm may be from its node, as a part of the radius of curvature
@@ -36,7 +39,7 @@ const ARM: f64 = 0.15;
 const SHORT: f64 = 100.0;
 /// An arm goes straight on when it is within this angle of the way to its node
 /// or to another arm, given by its cosine: 0.2 radian.
-const STRAIGHT: f64 = 0.98;
+pub const STRAIGHT: f64 = 0.98;
 
 /// How the surfaces lie to each other where their normals nearly agree.
 #[derive(Clone, Copy, Debug)]
@@ -255,18 +258,41 @@ impl Tracer<'_> {
         let mut cells: Vec<Vec<usize>> = vec![Vec::new(); count];
         place.iter().enumerate().for_each(|(i, &p)| cells[p as usize].push(i));
         let base = self.arcs.len();
+        let mut idle = vec![false; base];
+        for (cells, arms) in cells.iter().zip(&mut arms).filter(|x| x.1.len() > 1) {
+            self.trim_loops(cells, arms, &mut idle);
+        }
+        // Which of the places that border on both sides have shown a branch, and in
+        // which of them something is left without an answer. Where nothing is left,
+        // it is proved that no branch is there.
+        let mut shown = vec![false; self.owed.len() + 1];
+        let mut vague = vec![false; self.owed.len() + 1];
+        for (arc, &idle) in self.arcs.iter().zip(&idle) {
+            let place = self.leaves[arc.leaf as usize].place as usize;
+            if idle { vague[place] = true } else { shown[place] = true }
+        }
+        self.near.iter().for_each(|c| vague[c.place as usize] = true);
         let mut closer = vec![None; count];
         for n in 0..count {
-            let level = self.near[cells[n][0]].level;
+            let Pair { level, place, .. } = self.near[cells[n][0]];
             if arms[n].is_empty() {
                 let sides = cells[n].iter().map(|&i| self.sides(&self.near[i]));
-                if sides.fold((false, false), |s, t| (s.0 || t.0, s.1 || t.1)) == (true, true) {
+                if level == Level::Rough
+                    && sides.fold((false, false), |s, t| (s.0 || t.0, s.1 || t.1)) == (true, true)
+                {
+                    self.owed.push(!cells[n].iter().any(|&i| self.is_open(&self.near[i])));
+                    let number = self.owed.len() as u32;
+                    cells[n].iter().for_each(|&i| self.near[i].place = number);
+                    closer[n] = Some(Level::Close);
+                }
+                if level == Level::Close && place > 0 && !shown[place as usize] {
                     closer[n] = Some(Level::Exact);
                 }
                 continue;
             }
             let (arcs, nodes) = (self.arcs.len(), self.nodes.len());
-            if !self.meet(&cells[n], &arms[n], level) || self.has_small_loop(arcs) {
+            let met = self.meet(&cells[n], &arms[n], level);
+            if !met {
                 self.unlink(arcs);
                 self.nodes.truncate(nodes);
                 closer[n] = match level {
@@ -285,6 +311,11 @@ impl Tracer<'_> {
             }
         }
         if again.is_empty() {
+            let mut places = self.owed.iter().zip(shown.iter().zip(&vague).skip(1));
+            if places.any(|(&owed, (&shown, &vague))| owed && vague && !shown) {
+                return Err(Fail::Again);
+            }
+            self.idle = idle;
             // Only places without arms are left as such.
             let mut keep = place.iter().map(|&n| arms[n as usize].is_empty());
             self.near.retain(|_| keep.next().unwrap());
@@ -430,6 +461,7 @@ impl Tracer<'_> {
         }
         let size = cells.iter().map(|&i| self.size(&self.near[i])).fold(f64::INFINITY, f64::min);
         let l = (ARM / curved.max(1e-300)).min(ARM * size).max(SHORT * self.tol);
+        let straight = if level == Level::Rough { STRAIGHT } else { self.straight };
         let all = |t: &mut Self, groups: &[SmallVec<[u32; 4]>]| {
             groups.iter().all(|g| {
                 // Two arms may be one branch that a closer look can follow, or
@@ -439,7 +471,7 @@ impl Tracer<'_> {
                     return false;
                 }
                 if let [i, j] = g[..]
-                    && t.goes_on(i, j, l)
+                    && t.goes_on(i, j, l, straight)
                 {
                     let ends = [i, j].map(|knot| End { knot, x: [0.0; 4] });
                     t.link(Arc { leaf: LINK, ends });
@@ -448,7 +480,7 @@ impl Tracer<'_> {
                 if !(open || g.len() % 2 == 0) {
                     return false;
                 }
-                let Some(node) = t.centre(g, &tips, l) else { return false };
+                let Some(node) = t.centre(g, &tips, l, straight) else { return false };
                 let leaf = NODE | t.nodes.len() as u32;
                 t.nodes.push(node);
                 for &knot in g {
@@ -472,7 +504,10 @@ impl Tracer<'_> {
         for &k in arms {
             let p = self.knots[k as usize].p;
             let near = |g: &SmallVec<[u32; 4]>| {
-                g.iter().any(|&j| self.is_way(p, self.knots[j as usize].p, l))
+                g.iter().any(|&j| {
+                    let way = self.knots[j as usize].p - p;
+                    self.is_way(p, self.knots[j as usize].p, [way.unit(); 2], l)
+                })
             };
             let (with, mut rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(near);
             let mut own: SmallVec<[u32; 4]> = with.into_iter().flatten().collect();
@@ -527,40 +562,51 @@ impl Tracer<'_> {
     }
 
     /// Whether the surfaces are within tolerance all the way between two points
-    /// no more than `l` apart.
-    fn is_way(&self, p: Point, q: Point, l: f64) -> bool {
-        p.dist(q) <= l && (1..8).all(|k| self.touches_at(p.lerp(q, 0.125 * k as f64)).is_some())
+    /// no more than `l` apart, along the cubic with the directions `ends`. This
+    /// is the way that the finished curve takes.
+    fn is_way(&self, p: Point, q: Point, ends: [Vec3; 2], l: f64) -> bool {
+        let len = p.dist(q);
+        let (a, b) = (curve::Node { t: 0.0, p, d: ends[0] }, curve::Node { t: len, p: q, d: ends[1] });
+        len <= l
+            && (1..8).all(|k| {
+                self.touches_at(curve::cubic(&a, &b, 0.125 * k as f64 * len).0).is_some()
+            })
     }
 
     /// The parameters on both surfaces next to a point, and the middle between
     /// them, if the surfaces are within tolerance there.
-    fn touches_at(&self, q: Point) -> Option<Node> {
+    pub fn touches_at(&self, q: Point) -> Option<Node> {
         let o = self.a.origin();
         let uv = self.a.s.project(q + o, None);
         let p = self.a.s.eval(uv.x, uv.y);
-        let (st, d) = match &self.b {
-            Against::Smooth(b) => (vec2(0.0, 0.0), b.s.near(p - o).0.abs()),
+        let (st, r) = match &self.b {
+            Against::Smooth(b) => {
+                let (d, n) = b.s.near(p - o);
+                (vec2(0.0, 0.0), p - n * d)
+            }
             Against::Patches(b) => {
                 let st = b.s.project(p, None);
-                (st, b.s.eval(st.x, st.y).dist(p))
+                (st, b.s.eval(st.x, st.y))
             }
         };
-        (d <= self.tol).then_some(Node { at: [uv.x, uv.y, st.x, st.y], p: p - o })
+        (p.dist(r) <= self.tol)
+            .then_some(Node { at: [uv.x, uv.y, st.x, st.y], p: p.lerp(r, 0.5) - o })
     }
 
     /// Whether a branch goes on from one knot to another in about the same
     /// direction.
-    fn goes_on(&self, i: u32, j: u32, l: f64) -> bool {
+    fn goes_on(&self, i: u32, j: u32, l: f64, least: f64) -> bool {
         let (p, q) = (self.knots[i as usize].p, self.knots[j as usize].p);
-        let [d, e] = [i, j].map(|k| self.heading(k));
         let (way, len) = (q - p, p.dist(q));
+        let [d, e] = [i, j].map(|k| self.heading(k));
         let along = [d, e].map(|d| d.dot(way) / len);
         let straight = if len <= self.tol {
-            d.dot(e) >= STRAIGHT
+            d.dot(e) >= least
         } else {
-            along[0] * along[1] > 0.0 && along.iter().all(|c| c.abs() >= STRAIGHT)
+            along[0] * along[1] > 0.0 && along.iter().all(|c| c.abs() >= least)
         };
-        straight && self.is_way(p, q, l)
+        let toward = |d: Vec3| if d.dot(way) < 0.0 { -d } else { d };
+        straight && self.is_way(p, q, [toward(d), toward(e)], l)
     }
 
     /// The direction of the branch at a knot with one arc.
@@ -580,15 +626,19 @@ impl Tracer<'_> {
     }
 
     /// The point where some arms meet: a tip, or else where the gap has no
-    /// slope, or else the middle between them, or the end of a narrow tongue.
-    fn centre(&mut self, arms: &[u32], tips: &[Point], l: f64) -> Option<Node> {
+    /// slope, or else the middle between them, or the end of a narrow tongue, or one
+    /// of the arms.
+    fn centre(&mut self, arms: &[u32], tips: &[Point], l: f64, least: f64) -> Option<Node> {
         let ends: SmallVec<[Point; 4]> = arms.iter().map(|&k| self.knots[k as usize].p).collect();
         let good = |t: &Self, n: &Node| {
             arms.iter().zip(&ends).all(|(&k, &e)| {
-                let way = e - n.p;
-                // Within a few times the tolerance directions mean little.
-                let along = t.heading(k).dot(way).abs() + 10.0 * t.tol;
-                along >= STRAIGHT * way.norm() && t.is_way(n.p, e, l)
+                let (way, d) = (e - n.p, -t.inwards(k));
+                // Within a few times the tolerance directions mean little. But a node
+                // behind the arm would make the curve run back over itself.
+                let along = d.dot(way);
+                along >= 0.0
+                    && along + 10.0 * t.tol >= least * way.norm()
+                    && t.is_way(n.p, e, [curve::mirror(way, d), d], l)
             })
         };
         for &tip in tips {
@@ -610,14 +660,22 @@ impl Tracer<'_> {
             return Some(n);
         }
         // Two branches that run side by side turn into each other farther on.
-        let [i, j] = arms[..] else { return None };
-        let (d, e) = (self.inwards(i), self.inwards(j));
-        if d.dot(e) < STRAIGHT {
-            return None;
+        if let [i, j] = arms[..] {
+            let (d, e) = (self.inwards(i), self.inwards(j));
+            // From there both have about the same direction.
+            let far = (ends[0].dist(ends[1]) / (1.0 - STRAIGHT * STRAIGHT).sqrt()).max(self.tol);
+            if d.dot(e) >= STRAIGHT
+                && let Some(n) = self.touches_at(mean + (d + e).unit() * far)
+                && good(self, &n)
+            {
+                return Some(n);
+            }
         }
-        // From there both have about the same direction.
-        let far = (ends[0].dist(ends[1]) / (1.0 - STRAIGHT * STRAIGHT).sqrt()).max(self.tol);
-        self.touches_at(mean + (d + e).unit() * far).filter(|n| good(self, n))
+        // A branch that turns round close to an arm, where a cell could still
+        // follow it.
+        arms.iter().zip(&ends).find_map(|(&k, &e)| {
+            self.touches_at(e + self.inwards(k) * self.tol).filter(|n| good(self, n))
+        })
     }
 
     /// The place next to `from` where the gap has no slope, if the surfaces are
@@ -652,26 +710,87 @@ impl Tracer<'_> {
         None
     }
 
-    /// Whether a branch comes back to its node right away, going by the arcs
-    /// from number `from` on. A node stands for one point and must not have a
-    /// loop beside it that is no larger than the place itself.
-    fn has_small_loop(&self, from: usize) -> bool {
-        let mut done = vec![false; self.arcs.len()];
-        (from..self.arcs.len()).any(|i| {
-            let node = self.arcs[i].ends[1].knot;
-            if node & NODE == 0 || done[i] {
+    /// Takes loops off a place that leave it at one arm and come back at another,
+    /// unless the surfaces are farther apart than the tolerance somewhere between
+    /// them and the place. Up to there everything belongs to the place. Adds their
+    /// arcs to `idle`.
+    fn trim_loops(&mut self, cells: &[usize], arms: &mut SmallVec<[u32; 4]>, idle: &mut Vec<bool>) {
+        let ends: SmallVec<[Point; 4]> = arms.iter().map(|&k| self.knots[k as usize].p).collect();
+        let whole = cells.iter().fold(Aabb::from_points(ends.iter().copied()), |b, &i| {
+            let c = &self.near[i].a;
+            b.union(Aabb::from_points([c.p]).grow(c.radius()))
+        });
+        let mut n = 0;
+        while n < arms.len() {
+            let start = self.knots[arms[n] as usize].arcs[0] as usize;
+            let (chain, _) = self.walk(start / 2, start % 2, &mut vec![false; self.arcs.len()]);
+            let (last, e) = chain[chain.len() - 1];
+            let back = self.arcs[last].ends[1 - e].knot;
+            let other = arms.iter().position(|&k| k == back).filter(|&m| m > n);
+            if let Some(m) = other
+                && self.is_shallow(&chain, &whole.grow(whole.diagonal()))
+            {
+                chain.iter().for_each(|&(a, _)| idle[a] = true);
+                arms.remove(m);
+                arms.remove(n);
+            } else {
+                n += 1;
+            }
+        }
+    }
+
+    /// Whether the surfaces are within tolerance everywhere inside a loop, as far as
+    /// the lines across it tell and the place where the gap is largest. The loop
+    /// has to stay within `room`.
+    fn is_shallow(&mut self, chain: &[(usize, usize)], room: &Aabb) -> bool {
+        let mut round: Vec<Point> = Vec::with_capacity(2 * chain.len() + 1);
+        for &(i, e) in chain {
+            let arc = &self.arcs[i];
+            let ends = [e, 1 - e].map(|e| self.spot(arc.leaf, arc.ends[e].x));
+            let step = Step { ends, leaf: [arc.leaf; 2], link: false };
+            let Ok(middle) = self.between(&step, 0.5, true) else { return false };
+            round.extend([ends[0].p, middle.p]);
+            if !(room.contains(ends[0].p) && room.contains(ends[1].p) && room.contains(middle.p)) {
                 return false;
             }
-            let p = self.nodes[(node & !NODE) as usize].p;
-            let far = |k: u32| self.knots[k as usize].p.dist(p);
-            let reach = (self.arcs[from..].iter())
-                .filter(|a| a.ends[1].knot == node)
-                .fold(0.0, |r: f64, a| r.max(far(a.ends[0].knot)));
-            let (chain, _) = self.walk(i, 1, &mut done);
-            let (last, e) = chain[chain.len() - 1];
-            self.arcs[last].ends[1 - e].knot == node
-                && chain[1..].iter().all(|&(a, e)| far(self.arcs[a].ends[e].knot) <= 4.0 * reach)
-        })
+        }
+        let (last, e) = chain[chain.len() - 1];
+        round.push(self.knots[self.arcs[last].ends[1 - e].knot as usize].p);
+        const MOST: usize = 9;
+        let n = round.len();
+        let some = |k: usize| if n > MOST { round[k * (n - 1) / (MOST - 1)] } else { round[k] };
+        let mut widest: Option<(f64, [f64; 4])> = None;
+        for j in 1..n.min(MOST) {
+            for i in 0..j {
+                let Some(mut there) = self.touches_at(some(i).lerp(some(j), 0.5)) else {
+                    return false;
+                };
+                if let Some(g) = self.facing(&mut there.at)
+                    && widest.is_none_or(|w| g.height.abs() > w.0)
+                {
+                    widest = Some((g.height.abs(), there.at));
+                }
+            }
+        }
+        // Go on from the widest of them to where the gap has no slope.
+        let Some((_, mut at)) = widest else { return false };
+        for _ in 0..20 {
+            let Some(g) = self.facing(&mut at) else { break };
+            if !room.contains(g.p) {
+                break;
+            }
+            if g.height.abs() > self.tol {
+                return false;
+            }
+            let steps = [0, 1].map(|k: usize| -g.slope[k] / g.bend[k]);
+            let len = (steps[0] * steps[0] + steps[1] * steps[1]).sqrt();
+            if !(len > 1e-3 * self.tol && len <= room.diagonal()) {
+                break;
+            }
+            let to = |i: usize| steps[0] * g.way[0][i] + steps[1] * g.way[1][i];
+            at = [at[0] + to(0), at[1] + to(1), at[2], at[3]];
+        }
+        true
     }
 
     /// A point within both borders in the pairs where the surfaces only touch.

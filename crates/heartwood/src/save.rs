@@ -341,8 +341,16 @@ impl Writer {
             w.record(kind::SECTION);
             w.surface(&c.a, a);
             w.surface(&c.b, b);
-            w.out.push(c.closed as u8 | (c.touch[0] as u8) << 1 | (c.touch[1] as u8) << 2);
+            // Pieces that stand as they are are mostly the first and the last one.
+            let last = c.nodes.len() as u32 - 2;
+            let held = |k: u32| c.held.contains(&k) as u8;
+            let more = c.held.iter().any(|k| ![0, last].contains(k));
+            w.out.push(c.closed as u8 | held(0) << 1 | held(last) << 2 | (more as u8) << 3);
             w.whole(c.nodes.len() as u64);
+            if more {
+                w.whole(c.held.len() as u64);
+                c.held.iter().for_each(|&k| w.whole(k as u64));
+            }
             for n in &c.nodes {
                 w.num(n.t);
                 w.vec(n.p);
@@ -888,8 +896,20 @@ impl Reader<'_> {
     }
     fn section(&mut self) -> Option<SectionCurve> {
         let (a, b) = (self.surface()?, self.surface()?);
-        let flags = self.byte().filter(|f| f >> 3 == 0)?;
+        let flags = self.byte().filter(|f| f >> 4 == 0)?;
         let n = self.count().filter(|&n| n >= 2)?;
+        let last = n as u32 - 2;
+        let mut held = Vec::new();
+        if flags & 8 != 0 {
+            let m = self.count()?;
+            held = self.list(m, |r| r.whole().and_then(|k| u32::try_from(k).ok()))?;
+            if !held.windows(2).all(|w| w[0] < w[1]) || held.last().is_none_or(|&k| k > last) {
+                return None;
+            }
+        } else {
+            held.extend((flags & 2 != 0).then_some(0));
+            held.extend((flags & 4 != 0 && (last > 0 || flags & 2 == 0)).then_some(last));
+        }
         let nodes = self.list(n, |r| Some(crate::geom::section::Node { t: r.num()?, p: r.vec()?, d: r.vec()? }))?;
         if nodes[0].t != 0.0 || !nodes.windows(2).all(|w| w[0].t < w[1].t) {
             return None;
@@ -899,8 +919,7 @@ impl Reader<'_> {
             let [au, av, bu, bv] = r.nums()?;
             Some([vec2(au, av), vec2(bu, bv)])
         })?;
-        let touch = [flags & 2 != 0, flags & 4 != 0];
-        Some(SectionCurve { a, b, nodes, feet, closed: flags & 1 != 0, touch })
+        Some(SectionCurve { a, b, nodes, feet, closed: flags & 1 != 0, held })
     }
     fn geom(&mut self) -> Option<EdgeGeom> {
         let [t0, t1] = self.nums()?;
@@ -1001,5 +1020,42 @@ impl Reader<'_> {
             }
         }
         (out.len() == want).then_some((next, out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boolean::subtract;
+    use crate::primitives::block_between;
+    use crate::sweep::extrude_surface;
+
+    /// A sheet crosses a plane along a curve and touches it at one point of the
+    /// curve. Around that point the curve is what it is, and no search on both
+    /// surfaces brings it back.
+    #[test]
+    fn a_curve_through_a_place_of_contact_comes_back() {
+        let high = |x: f64, y: f64| {
+            let off = x - 0.2 * y * y;
+            off * (off * off + y * y)
+        };
+        let at: Vec<f64> = (0..7).map(|i| i as f64 / 3.0 - 1.0).collect();
+        let grid = (0..49).map(|k| (at[k % 7], at[k / 7])).map(|(x, y)| vec3(x, y, high(x, y)));
+        let grid: Vec<_> = grid.collect();
+        let sheet = NurbsSurface::interpolate_grid_at(&at, &at, &grid, 6, 6).unwrap();
+        let body = extrude_surface(&sheet, vec3(0.0, 0.0, -3.0)).unwrap();
+        let block = block_between(vec3(-2.0, -2.0, -9.0), vec3(2.0, 2.0, 0.0));
+        let cut = subtract(&body, &block).unwrap();
+        let held = cut.edges().filter(|(_, e)| match &e.geom.curve {
+            Curve::Section(c) => {
+                let last = c.nodes.len() as u32 - 2;
+                c.held.iter().any(|k| *k > 0 && *k < last)
+            }
+            _ => false,
+        });
+        assert!(held.count() > 0);
+        let bytes = Writer::new().add(&cut, "part");
+        let back = read(&bytes).unwrap().body(0).unwrap();
+        assert!(Writer::new().add(&back, "part") == bytes);
     }
 }

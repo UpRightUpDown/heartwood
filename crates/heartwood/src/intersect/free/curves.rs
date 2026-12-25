@@ -11,6 +11,7 @@ use super::other::Against;
 use super::roots;
 use super::side::{Cell, Side};
 use super::{FreeCrossing, FreeLine, FreeTrace};
+use crate::geom::section::{Node, cubic, mirror};
 use crate::math::vec::vec2;
 use crate::math::{Point, Vec2, Vec3, exp, ln};
 
@@ -31,17 +32,27 @@ pub struct Spot {
     pub d: Vec3,
     /// Distance between the two surfaces.
     gap: f64,
+    /// The sine of the angle between them.
+    sine: f64,
+}
+
+impl Spot {
+    /// `x`, the point, the unit normals of both surfaces, and the distance.
+    fn new(x: [f64; 4], p: Point, na: Vec3, nb: Vec3, gap: f64) -> Spot {
+        let d = na.cross(nb);
+        Spot { x, p, d: d.unit(), gap, sine: d.norm() }
+    }
 }
 
 /// A nearly straight stretch of a curve inside one pair, or between two of
 /// them.
 #[derive(Clone, Copy)]
-struct Step {
-    ends: [Spot; 2],
+pub struct Step {
+    pub ends: [Spot; 2],
     /// The pair to which each end belongs.
-    leaf: [u32; 2],
+    pub leaf: [u32; 2],
     /// It leads through a place of contact.
-    link: bool,
+    pub link: bool,
 }
 
 impl Step {
@@ -118,6 +129,37 @@ fn joint(steps: &[Step], i: usize) -> (u32, &Spot) {
 /// A finished point with its parameters on both surfaces.
 type Dot = (Point, [f64; 4]);
 
+/// A point of a finished line.
+#[derive(Clone, Copy)]
+struct Mark {
+    dot: Dot,
+    /// The way to the next point leads through a place of contact.
+    held: bool,
+    /// The direction of the line at the ends of such ways, else zero.
+    d: Vec3,
+}
+
+impl Mark {
+    fn new(dot: Dot) -> Self {
+        Mark { dot, held: false, d: Vec3::ZERO }
+    }
+}
+
+/// Puts a line behind another one that ends where it begins.
+fn join(line: &mut Vec<Mark>, next: &[Mark]) {
+    if let (Some(a), Some(b)) = (line.last_mut(), next.first())
+        && a.dot.0 == b.dot.0
+    {
+        a.held = b.held;
+        if b.d != Vec3::ZERO {
+            a.d = b.d;
+        }
+        line.extend_from_slice(&next[1..]);
+    } else {
+        line.extend_from_slice(next);
+    }
+}
+
 impl Tracer<'_> {
     pub fn curves(&self, tiny: f64) -> Result<FreeTrace, Fail> {
         let mut out = FreeTrace::default();
@@ -127,7 +169,8 @@ impl Tracer<'_> {
                 out.crossings.push(FreeCrossing { p: n.p + self.a.origin(), uv });
             }
         }
-        let mut done = vec![false; self.arcs.len()];
+        let mut done = self.idle.clone();
+        done.resize(self.arcs.len(), false);
         // Curves with ends first, and then what is left: closed ones.
         for pass in 0..2 {
             for i in 0..self.arcs.len() {
@@ -295,12 +338,12 @@ impl Tracer<'_> {
         match &self.b {
             Against::Smooth(b) => {
                 let (f, nb) = b.s.near(p + self.shift);
-                Spot { x, p, d: na.cross(nb).unit(), gap: f.abs() }
+                Spot::new(x, p, na, nb, f.abs())
             }
             Against::Patches(b) => {
                 let (q, bu, bv) = b.d1(c.b.patch, x[2], x[3]);
                 let nb = self.normal(b, &c.b, &x[2..], bu.cross(bv));
-                Spot { x, p: p.lerp(q, 0.5), d: na.cross(nb).unit(), gap: p.dist(q) }
+                Spot::new(x, p.lerp(q, 0.5), na, nb, p.dist(q))
             }
         }
     }
@@ -338,7 +381,7 @@ impl Tracer<'_> {
     /// The point of a branch at a fraction of the way through a step, measured
     /// by the parameter over which the branch is a graph. It lies on the moved
     /// surfaces or on the unmoved ones.
-    fn between(&self, s: &Step, f: f64, moved: bool) -> Result<Spot, Fail> {
+    pub fn between(&self, s: &Step, f: f64, moved: bool) -> Result<Spot, Fail> {
         if s.link {
             // The way is short and within tolerance, but no graph is known.
             return Ok(s.ends[0]);
@@ -487,7 +530,7 @@ impl Tracer<'_> {
                     Against::Smooth(_) => nb,
                     Against::Patches(b) => self.normal(b, &c.b, &x[2..], nb),
                 };
-                return Some(Spot { x, p: p.lerp(q, 0.5), d: na.cross(nb).unit(), gap });
+                return Some(Spot::new(x, p.lerp(q, 0.5), na, nb, gap));
             }
             last = size;
         }
@@ -587,28 +630,16 @@ impl Tracer<'_> {
             .collect();
         let share: Vec<f64> = crowds.iter().map(|c| c.all() / TURN).collect();
         // Poles stay points of the curve, and so do the places where it passes
-        // from one patch to the next. The surface is less smooth there. A way
-        // through a place of contact may do so anywhere.
-        let mut ways: Vec<(usize, Vec<Dot>)> = Vec::new();
-        for i in (0..n).filter(|&i| steps[i].link) {
-            let to = self.at_joint(steps, i + 1)?;
-            let mut way = self.way(self.at_joint(steps, i)?, to);
-            if way.len() > 1 {
-                way.push(to);
-                ways.push((i, way));
-            }
-        }
-        let beside = |i: usize| {
-            ways.iter().find_map(|(k, way)| match i {
-                _ if i == *k => Some(way[0]),
-                _ if i == k + 1 => Some(way[way.len() - 1]),
-                _ => None,
-            })
-        };
+        // from one patch to the next, where the surface is less smooth, and the
+        // ends of a way through a place of contact.
+        let is_link = |i: usize| steps[i].link && len[i] > tiny;
         let mut marks: Vec<(usize, Option<Dot>)> = vec![(0, None)];
         for i in 0..=n {
             let pole = self.pole(steps, i, 64.0 * (self.shift.norm() + self.noise));
-            let dot = pole.or_else(|| self.passage(steps, i, closed, tiny)).or_else(|| beside(i));
+            let mut dot = pole.or_else(|| self.passage(steps, i, closed, tiny));
+            if dot.is_none() && (i < n && is_link(i) || i > 0 && is_link(i - 1)) {
+                dot = Some(self.at_joint(steps, i)?);
+            }
             let Some(dot) = dot else {
                 continue;
             };
@@ -621,65 +652,241 @@ impl Tracer<'_> {
             Some(m) if m.0 > 0 && len[m.0..].iter().sum::<f64>() <= tiny => m.0 = n,
             _ => marks.push((n, None)),
         }
-        let mut dots: Vec<Dot> = Vec::with_capacity(32);
+        let mut ends: Vec<Dot> = Vec::with_capacity(marks.len());
+        for (m, &(i, dot)) in marks.iter().enumerate() {
+            ends.push(match dot {
+                _ if closed && m > 0 && m + 1 == marks.len() => ends[0],
+                Some(d) => d,
+                None => self.at_joint(steps, i)?,
+            });
+        }
+        let mut dots: Vec<Mark> = Vec::with_capacity(32);
         for (m, w) in marks.windows(2).enumerate() {
-            let ((from, dot), to) = (w[0], w[1].0);
+            let (from, to) = (w[0].0, w[1].0);
+            if (from..to).any(is_link) {
+                // Everything else between these marks is far too short to matter.
+                join(&mut dots, &self.way(ends[m], ends[m + 1], false)?);
+                continue;
+            }
             let total: f64 = share[from..to].iter().sum();
             let least = if closed { (8 / (marks.len() - 1)).max(1) } else { 1 };
             let count = (total.ceil() as usize).max(least);
             // A straight closed part does not exist, but steps without any turn
             // still need places to put the least number of points.
             let even = total < 1e-9;
-            let part = |i: usize| if even { len[i] } else { share[i] };
-            let total = if even { len[from..to].iter().sum() } else { total };
-            match dot {
-                Some(d) => dots.push(d),
-                None if m == 0 => dots.push(self.at_joint(steps, 0)?),
-                None => dots.push(self.at_joint(steps, from)?),
+            let mut sums = vec![0.0];
+            for i in from..to {
+                sums.push(sums[i - from] + if even { len[i] } else { share[i] });
             }
-            if let Some((_, way)) = ways.iter().find(|w| w.0 == from && to == from + 1) {
-                dots.extend(&way[1..way.len() - 1]);
-                continue;
-            }
-            let (mut i, mut before) = (from, 0.0);
+            let total = sums[to - from];
+            let at = |want: f64| {
+                let i = sums[1..to - from].partition_point(|&x| x < want);
+                let f = ((want - sums[i]) / (sums[i + 1] - sums[i]).max(1e-300)).clamp(0.0, 1.0);
+                let f = if even { f } else { crowds[from + i].at(f) };
+                let s = self.between(&steps[from + i], f, false)?;
+                self.finish(steps[from + i].leaf[0], s)
+            };
+            let mut line = vec![(0.0, ends[m])];
             for k in 1..count {
                 let want = total * k as f64 / count as f64;
-                while i + 1 < to && before + part(i) < want {
-                    before += part(i);
-                    i += 1;
+                line.push((want, at(want)?));
+            }
+            line.push((total, ends[m + 1]));
+            // The smallest angle between the surfaces on the way, by its sine.
+            let least = |a: f64, b: f64| {
+                let first = sums[1..to - from].partition_point(|&x| x <= a);
+                let ends = (first..to - from).take_while(|&i| i == first || sums[i] < b);
+                ends.fold(1.0, |s: f64, i| steps[from + i].ends.iter().fold(s, |s, e| s.min(e.sine)))
+            };
+            // Where the cubic over two ways is good, those over one are better. It
+            // is off by about sixteen times as much.
+            let mut good = vec![false; count];
+            for k in (1..count).step_by(2).chain((count > 1).then_some(count - 1)) {
+                if !good[k - 1] || !good[k] {
+                    let [a, m, b] = [k - 1, k, k + 1].map(|k| &line[k]);
+                    let ok = self.leads(&a.1, &m.1, &b.1, least(a.0, b.0));
+                    good[k - 1..=k].iter_mut().for_each(|g| *g |= ok);
                 }
-                let f = ((want - before) / part(i).max(1e-300)).clamp(0.0, 1.0);
-                let f = if even { f } else { crowds[i].at(f) };
-                let s = self.between(&steps[i], f, false)?;
-                dots.push(self.finish(steps[i].leaf[0], s)?);
+            }
+            for (w, good) in line.windows(2).zip(good) {
+                join(&mut dots, &[Mark::new(w[0].1)]);
+                if !good {
+                    self.fill((&at, &least), w[0], w[1], tiny, 12, &mut dots)?;
+                }
             }
         }
-        if closed {
-            dots.push(dots[0]);
-        } else {
-            let (_, dot) = marks[marks.len() - 1];
-            dots.push(match dot {
-                Some(d) => d,
-                None => self.at_joint(steps, n)?,
-            });
-        }
+        join(&mut dots, &[Mark::new(ends[marks.len() - 1])]);
         // Points that fell together say nothing.
         let end = dots.len() - 1;
         let mut i = 0;
         dots.dedup_by(|b, a| {
             i += 1;
-            i < end && a.0.dist(b.0) <= tiny
+            let same = i < end && a.dot.0.dist(b.dot.0) <= tiny;
+            if same {
+                (a.held, a.d) = (b.held, b.d);
+            }
+            same
         });
         if let Some(z) = stops[0] {
-            let way = self.way(self.crossing(z), dots[0]);
-            dots.splice(0..0, way);
+            let mut way = self.way(self.crossing(z), dots[0].dot, true)?;
+            join(&mut way, &dots);
+            dots = way;
         }
         if let Some(z) = stops[1] {
-            let way = self.way(self.crossing(z), dots[dots.len() - 1]);
-            dots.extend(way.into_iter().rev());
+            let mut way = self.way(self.crossing(z), dots[dots.len() - 1].dot, true)?;
+            // It has to run the other way round.
+            way.reverse();
+            let last = way.len() - 1;
+            way.iter_mut().enumerate().for_each(|(i, m)| (m.held, m.d) = (i < last, -m.d));
+            join(&mut dots, &way);
         }
         out.push(self.hand_out(dots, closed));
         Ok(())
+    }
+
+    /// Adds points between two until the cubic between neighbours leads to the
+    /// right branch. `at` gives the point of the branch at a place between them,
+    /// and `least` the smallest sine of the angle between the surfaces on a way.
+    fn fill(
+        &self,
+        (at, least): (&impl Fn(f64) -> Result<Dot, Fail>, &impl Fn(f64, f64) -> f64),
+        from: (f64, Dot),
+        to: (f64, Dot),
+        tiny: f64,
+        depth: u32,
+        out: &mut Vec<Mark>,
+    ) -> Result<(), Fail> {
+        if from.1.0.dist(to.1.0) <= tiny {
+            return Ok(());
+        }
+        let want = 0.5 * (from.0 + to.0);
+        let m = (want, at(want)?);
+        if self.leads(&from.1, &m.1, &to.1, least(from.0, to.0)) {
+            return Ok(());
+        }
+        if depth == 0 {
+            return Err(Fail::Again);
+        }
+        self.fill((at, least), from, m, tiny, depth - 1, out)?;
+        out.push(Mark::new(m.1));
+        self.fill((at, least), m, to, tiny, depth - 1, out)
+    }
+
+    /// Whether the cubic between two points of a branch comes so close to the
+    /// branch that Newton's method finds the branch from there, and no other
+    /// one. `m` is the point of the branch about half way.
+    ///
+    /// The cubic has the right place and direction at both ends. What it is off by
+    /// then follows from how far it is off in the middle, and in which direction it
+    /// passes there. The second shows a cubic that is off to one side before the
+    /// middle and to the other side after it.
+    ///
+    /// Across the branch the height of one surface over the other is a slope
+    /// times the distance, plus what the slope changes on the way. Another
+    /// branch can only be where the slope has changed by twice itself. So the
+    /// method gets ten times closer with its first step when the slope has
+    /// changed by a tenth from the branch to the cubic. The slope is the sine of
+    /// the angle between the surfaces, and `least` is the smallest one on the way.
+    /// It is known at the ends of all pairs, and those are small where another
+    /// branch comes near.
+    fn leads(&self, a: &Dot, m: &Dot, b: &Dot, least: f64) -> bool {
+        let chord = b.0 - a.0;
+        let len = chord.norm();
+        let (Some(d), Some(e)) =
+            (self.ahead(&self.towards(a, m), chord), self.ahead(&self.towards(b, m), chord))
+        else {
+            return true;
+        };
+        let (from, to) = (Node { t: 0.0, p: a.0, d }, Node { t: len, p: b.0, d: e });
+        let (x, y) = (m.0.dist(a.0), m.0.dist(b.0));
+        let mut t = len * x / (x + y);
+        for _ in 0..2 {
+            let (c, d, _) = cubic(&from, &to, t);
+            t = (t + (m.0 - c).dot(d) / d.norm2()).clamp(0.0, len);
+        }
+        let (c, run, _) = cubic(&from, &to, t);
+        let mut off = c - m.0;
+        let Some(here) = self.across(m, Vec3::ZERO) else {
+            return off.norm() <= 0.0025 * len;
+        };
+        if here.norm() > 1e-6 {
+            // The smallest polynomial with no value and no slope at both ends that
+            // has a slope in the middle rises to a seventh of slope times length.
+            let d = here.unit();
+            let aside = run.unit() - d * d.dot(run.unit());
+            let s = aside * (len / 7.0);
+            off += if s.dot(off) < 0.0 { -s } else { s };
+        }
+        if off.norm() <= 64.0 * self.noise {
+            return true;
+        }
+        // The box around a piece of a curve allows for a little more than this.
+        if off.norm() > 0.0025 * len {
+            return false;
+        }
+        let Some(there) = self.across(m, off) else {
+            return true;
+        };
+        (there - here).norm() <= 0.1 * here.norm().min(least)
+    }
+
+    /// The same point with parameters a very little on the way to another one.
+    ///
+    /// At a knot this picks the patch on that side, whose normal can be another
+    /// one, and at a pole it picks the column. The direction changes by a millionth
+    /// of the turn between the points.
+    fn towards(&self, dot: &Dot, to: &Dot) -> Dot {
+        let mut at: [f64; 4] = std::array::from_fn(|k| dot.1[k] + 1e-6 * (to.1[k] - dot.1[k]));
+        let p = dot.0 - self.a.origin();
+        let sides = [Some(&self.a), if let Against::Patches(b) = &self.b { Some(b) } else { None }];
+        for (n, side) in sides.into_iter().enumerate() {
+            if let Some(e) = side.and_then(|s| s.pole_at(p, self.tol)) {
+                at[2 * n + e.axis] = to.1[2 * n + e.axis];
+            }
+        }
+        (dot.0, at)
+    }
+
+    /// The direction at a point of a line that runs along `way`. The finished
+    /// curve makes the same choice.
+    fn ahead(&self, dot: &Dot, way: Vec3) -> Option<Vec3> {
+        let x = self.across(dot, Vec3::ZERO)?;
+        let d = if x.norm() > 1e-6 { x.unit() } else { way.unit() };
+        Some(if d.dot(way) < 0.0 { -d } else { d })
+    }
+
+    /// The cross product of the unit normals of both surfaces, next to a point
+    /// that is a little off from a known one. `None` where the parameters give
+    /// no normal.
+    fn across(&self, dot: &Dot, off: Vec3) -> Option<Vec3> {
+        let x = dot.1;
+        let na = self.normal_at(&self.a, [x[0], x[1]], off)?;
+        let nb = match &self.b {
+            Against::Smooth(b) => b.s.near(dot.0 + off - self.a.origin()).1,
+            Against::Patches(b) => self.normal_at(b, [x[2], x[3]], off)?,
+        };
+        Some(na.cross(nb))
+    }
+
+    /// The unit normal of a surface at a little way `off` from known parameters.
+    fn normal_at(&self, s: &Side, at: [f64; 2], off: Vec3) -> Option<Vec3> {
+        let [u, v] = into(s, at);
+        let (p, mut du, mut dv) = s.s.d1(u, v);
+        if off != Vec3::ZERO {
+            let (e, f, g) = (du.norm2(), du.dot(dv), dv.norm2());
+            let (x, y, det) = (off.dot(du), off.dot(dv), e * g - f * f);
+            let to = [u + (x * g - y * f) / det, v + (y * e - x * f) / det];
+            if !to.iter().all(|x| x.is_finite()) {
+                return None;
+            }
+            let to = s.s.confine(vec2(to[0], to[1]));
+            (_, du, dv) = s.s.d1(to.x, to.y);
+        }
+        // At a pole one of the derivatives is nothing but rounding.
+        let (n, least) = (du.cross(dv), 1e-13 * s.origin().dist(p).max(p.abs().max_elem()));
+        let ((u0, u1), (v0, v1)) = s.s.domain();
+        let short = (du.norm() * (u1 - u0)).min(dv.norm() * (v1 - v0));
+        (short > least && n.norm() > 1e-9 * du.norm() * dv.norm()).then(|| n.unit())
     }
 
     fn crossing(&self, node: usize) -> Dot {
@@ -687,10 +894,12 @@ impl Tracer<'_> {
         (z.p + self.a.origin(), z.at)
     }
 
-    /// A point in a place where the surfaces are within tolerance, and the
-    /// places where the branch from there to the point `next` passes from one
-    /// patch to another.
-    fn way(&self, start: Dot, next: Dot) -> Vec<Dot> {
+    /// The points of a way through a place where the surfaces are within
+    /// tolerance, from `start` to `next`. They include the places where it passes
+    /// from one patch to another, and enough others for the cubic between
+    /// neighbours to stay within tolerance of both surfaces. `node` says that the
+    /// way starts in the middle of the place and not at a point of a branch.
+    fn way(&self, start: Dot, next: Dot, node: bool) -> Result<Vec<Mark>, Fail> {
         let mut at = start.1;
         let mut sides = vec![(&self.a, 0)];
         if let Against::Patches(b) = &self.b {
@@ -724,23 +933,76 @@ impl Tracer<'_> {
         }
         knots.sort_by(|a, b| a.0.total_cmp(&b.0));
         let first = (start.0, at);
-        let mut out = vec![first];
+        let chord = next.0 - start.0;
+        let len = chord.norm();
+        let end = self.ahead(&next, chord).unwrap_or(chord.unit());
+        let begin = match node {
+            true => mirror(chord, end),
+            false => self.ahead(&start, chord).unwrap_or(chord.unit()),
+        };
+        let (from, to_node) =
+            (Node { t: 0.0, p: start.0, d: begin }, Node { t: len, p: next.0, d: end });
+        let mut marks = vec![Mark { dot: first, held: true, d: self.level(&first, begin) }];
         for (f, k, b) in knots {
             let mut x = std::array::from_fn(|i| at[i] * (1.0 - f) + to[i] * f);
             x[k] = b;
-            let near = first.0.lerp(next.0, f);
+            let (near, d, _) = cubic(&from, &to_node, f * len);
             // Surfaces that only nearly touch have branches that pass by the
             // middle of the crossing. Then the way there leaves them, within
             // tolerance.
-            let good = |d: &Dot| d.0.dist(near) <= 0.1 * first.0.dist(next.0);
+            let good = |d: &Dot| d.0.dist(near) <= 0.1 * len;
             let dot = self.at_knot(x, k).filter(good).or_else(|| self.nearly_at(x, k));
             if let Some(dot) = dot
-                && [out[out.len() - 1], next].iter().all(|o| o.0.dist(dot.0) > self.tol)
+                && [marks[marks.len() - 1].dot, next].iter().all(|o| o.0.dist(dot.0) > self.tol)
             {
-                out.push(dot);
+                marks.push(Mark { dot, held: true, d: self.level(&dot, d) });
             }
         }
-        out
+        marks.push(Mark { dot: next, held: false, d: end });
+        let mut out = Vec::with_capacity(marks.len());
+        for w in marks.windows(2) {
+            self.hold(w[0], w[1], 12, &mut out)?;
+        }
+        out.push(marks[marks.len() - 1]);
+        Ok(out)
+    }
+
+    /// Adds the first of two points of a way, and points between them until the
+    /// cubic between neighbours is within tolerance of both surfaces.
+    fn hold(&self, x: Mark, y: Mark, depth: u32, out: &mut Vec<Mark>) -> Result<(), Fail> {
+        let o = self.a.origin();
+        let len = x.dot.0.dist(y.dot.0);
+        let (a, b) = (Node { t: 0.0, p: x.dot.0, d: x.d }, Node { t: len, p: y.dot.0, d: y.d });
+        let close = |f: f64| {
+            let p = cubic(&a, &b, f * len).0;
+            let near = |s: &Side| {
+                let at = s.s.project(p, None);
+                s.s.eval(at.x, at.y).dist(p) <= self.tol
+            };
+            near(&self.a)
+                && match &self.b {
+                    Against::Patches(b) => near(b),
+                    Against::Smooth(b) => b.s.dist(p - o).abs() <= self.tol,
+                }
+        };
+        if len <= self.tol || [0.25, 0.5, 0.75].into_iter().all(close) {
+            out.push(x);
+            return Ok(());
+        }
+        let (c, d, _) = cubic(&a, &b, 0.5 * len);
+        let middle = self.touches_at(c - o).filter(|_| depth > 0).ok_or(Fail::Again)?;
+        let dot = (middle.p + o, middle.at);
+        let m = Mark { dot, held: true, d: self.level(&dot, d) };
+        self.hold(x, m, depth - 1, out)?;
+        self.hold(m, y, depth - 1, out)
+    }
+
+    /// The part of a direction in the tangent plane, as a unit vector.
+    fn level(&self, dot: &Dot, d: Vec3) -> Vec3 {
+        match self.normal_at(&self.a, [dot.1[0], dot.1[1]], Vec3::ZERO) {
+            Some(n) => d.reject(n).try_unit().unwrap_or(d),
+            None => d.unit(),
+        }
     }
 
     /// The middle between the surfaces at the parameters that `x` has on the
@@ -881,7 +1143,11 @@ impl Tracer<'_> {
         Some((p, uv))
     }
 
-    fn hand_out(&self, dots: Vec<Dot>, closed: bool) -> FreeLine {
+    fn hand_out(&self, marks: Vec<Mark>, closed: bool) -> FreeLine {
+        let held: Vec<u32> =
+            (0..marks.len() as u32 - 1).filter(|&i| marks[i as usize].held).collect();
+        let toward = if held.is_empty() { vec![] } else { marks.iter().map(|m| m.d).collect() };
+        let dots: Vec<Dot> = marks.into_iter().map(|m| m.dot).collect();
         let points = dots.iter().map(|d| d.0).collect();
         let track = |k: usize, periods: [f64; 2]| {
             let mut out: Vec<Vec2> = Vec::with_capacity(dots.len());
@@ -912,7 +1178,7 @@ impl Tracer<'_> {
                 Against::Smooth(_) => Vec::new(),
             },
         ];
-        FreeLine { points, uv, closed }
+        FreeLine { points, uv, closed, held, toward }
     }
 }
 

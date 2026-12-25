@@ -70,6 +70,10 @@ const AROUND: f64 = 1e-8;
 /// one of these counts for.
 const PATIENCE: u32 = 40;
 const DEAR: u32 = 20;
+/// How much of its slope at a solution a curve may lose within the rounding
+/// error of the place. Less than all of it is needed for a crossing there, and
+/// the rest is room for the slope being taken in the middle of the box.
+const SURE: f64 = 0.5;
 /// Samples of the closest points of a patch along a curve.
 const FEET: usize = 8;
 /// A polynomial through values at `n` Chebyshev points is at most
@@ -171,25 +175,29 @@ pub fn on_patch(
             };
             let first = e_n / slope.abs();
             let Some((t, dt)) = limit(0, -gap / slope, first) else { continue 'boxes };
-            let mut worst = first;
+            // How far the bend alone moves the solution, as a part of the sides.
+            let mut single = curved / slope.abs();
+            let pure = single;
             let p = g + dc * t;
             for (k, own, other) in [(1, d0, d1), (2, d1, d0)] {
                 // Along this vector only `own` counts.
                 let along = other.cross(n);
                 let along = along / along.dot(own);
                 let (step, l) = (along.dot(dc).abs(), along.norm());
-                let r = step * dt + l * e;
-                if limit(k, along.dot(p), r).is_none() {
+                if limit(k, along.dot(p), step * dt + l * e).is_none() {
                     continue 'boxes;
                 }
-                worst = worst.max(r);
+                single = single.max(step * pure + l * (e - noise));
             }
             // The box holds one solution at most, and Newton's method finds it.
-            if worst <= 0.2
+            // Rounding hides where exactly it is, but not that it is there,
+            // unless the slope can come to nought within that error.
+            if single <= 0.2
                 && let Some((r, slack)) = polish(c, b, patch, shift, noise, m2)
+                && 2.0 * pure * slack[0] <= SURE * h[0]
             {
                 // The true solution may lie just outside the box.
-                if (0..3).all(|k| (r[k] - m[k]).abs() <= h[k] + LAP) {
+                if (0..3).all(|k| (r[k] - m[k]).abs() <= h[k] + LAP + slack[k]) {
                     out.push(Root { t: r[0], x: [r[1], r[2]], slack, vague: false });
                 }
                 continue 'boxes;
@@ -299,26 +307,23 @@ pub fn on_smooth(c: &Thread, b: &Smooth, shift: Vec3, noise: f64) -> Result<Root
                 continue 'boxes;
             }
             let (mid, r) = (-near.dist / slope, e / slope.abs());
+            let single = curved / slope.abs();
+            // The same tests as for a patch.
+            if single <= 0.2
+                && let Some((t, slack)) = polish_smooth(c, b, shift, noise, m + mid * h)
+                && 2.0 * single * slack <= SURE * h
+            {
+                if (t - m).abs() <= h + LAP + slack {
+                    out.push(Root { t, x: [0.0; 2], slack: [slack, 0.0, 0.0], vague: false });
+                }
+                continue 'boxes;
+            }
             if e.is_finite() && r < 0.45 {
                 let (lo, hi) = ((mid - r).max(-1.0 - LAP), (mid + r).min(1.0 + LAP));
                 if lo > hi {
                     continue 'boxes;
                 }
-                let (m2, h2) = (m + 0.5 * (lo + hi) * h, 0.5 * (hi - lo) * h);
-                if r <= 0.2
-                    && let Some((t, slack)) = polish_smooth(c, b, shift, noise, m2)
-                {
-                    if (t - m).abs() <= h + LAP {
-                        out.push(Root {
-                            t,
-                            x: [0.0; 2],
-                            slack: [slack, 0.0, 0.0],
-                            vague: false,
-                        });
-                    }
-                    continue 'boxes;
-                }
-                (m, h) = (m2, h2);
+                (m, h) = (m + 0.5 * (lo + hi) * h, 0.5 * (hi - lo) * h);
                 if curved <= noise || h < 1e-14 {
                     out.push(Root::vague([m, 0.0, 0.0], [h, 0.0, 0.0]));
                     continue 'boxes;
@@ -716,6 +721,40 @@ mod tests {
                     assert!(!r.vague && (places[k] - want).abs() < 1e-4, "{want} in {places:?}");
                     assert!((r.x[0] - want).abs() < 1e-4 && (r.x[1] - 0.5).abs() < 1e-4);
                 }
+            }
+        }
+    }
+
+    /// A straight line goes through a sheet at a small angle. Rounding hides the
+    /// place, by a thousandth of the line, but not that there is just one.
+    #[test]
+    fn a_crossing_is_sure_even_where_rounding_hides_its_place() {
+        let flat = |slope: f64, bow: f64| {
+            // The height is `slope (x - 0.37) + bow x (x - 1)`.
+            let high = [-0.37 * slope, 0.13 * slope - 0.5 * bow, 0.63 * slope];
+            let net = (0..6).map(|k| [(k % 3) as f64 / 2.0, (k / 3) as f64, high[k % 3], 1.0]);
+            bezier(2, 1, net.collect())
+        };
+        let ground = bezier(1, 1, (0..4).map(|k| [(k % 2) as f64, (k / 2) as f64, 0.0, 1.0]).collect());
+        fn side(s: &NurbsSurface) -> Side<'_> {
+            let mut side = Side::new(s, Vec3::ZERO, (((0.0, 1.0), (0.0, 1.0)), 0.0), 0.0, 1e-13);
+            side.patch(0, 0);
+            side
+        }
+        let floor = side(&ground);
+        let plane = Surface::Plane(Frame::from_z(Vec3::ZERO, Vec3::Z));
+        let smooth = Smooth::new(&plane, Vec3::ZERO);
+        let noise = 1e-12;
+        for bow in [0.0, 0.05, -0.05] {
+            let slope = 1e-9;
+            let sheet = flat(slope, bow * slope);
+            let own = side(&sheet);
+            let line = own.thread(0, 1, 0.4);
+            let one = on_smooth(&line, &smooth, Vec3::ZERO, noise).unwrap();
+            let two = on_patch(&line, &floor, 0, Vec3::ZERO, noise, [(0.0, 1.0); 3]).unwrap();
+            for found in [one, two] {
+                assert!(found.len() == 1 && !found[0].vague, "bow {bow}: {found:?}");
+                assert!((found[0].t - 0.37).abs() < 0.02, "bow {bow}: {found:?}");
             }
         }
     }
