@@ -10,7 +10,7 @@ use common::Val::*;
 use common::*;
 use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean};
-use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
 use heartwood::mass::mass;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Transform};
@@ -257,6 +257,88 @@ fn a_motion_that_mirrors_and_scales() {
     }
 }
 
+/// Real files store a periodic spline with knots that go on beyond its ends, and say so.
+/// Here it is the side of a can and one of its rims.
+#[test]
+fn periodic_splines() {
+    let mut m = Model::new(Pose::HOME);
+    let side = NurbsSurface::cylinder_patch(&Frame::WORLD, 3.0, (0.0, TAU), (0.0, 4.0)).unwrap();
+    let rim = NurbsCurve::arc(&Frame::WORLD, 3.0, 0.0, TAU).unwrap();
+    let (side, rim) = (b_surface(&mut m, &side), b_curve(&mut m, &rim));
+    for n in &mut m.doc.nodes {
+        // The flags say that the splines are periodic and closed.
+        match n.kind {
+            126 => (n.values[0], n.values[11], n.values[8]) = (L(true), L(true), D(7)),
+            136 => (n.values[5], n.values[6], n.values[3]) = (L(true), L(true), D(7)),
+            _ => {}
+        }
+    }
+    // Three knots in one place at each end become two, and one a step beyond them.
+    let step = TAU / 4.0;
+    let around: Vec<u32> =
+        m.doc.nodes.iter().filter(|n| n.count == Some(5)).map(|n| n.index).collect();
+    assert_eq!(around.len(), 4);
+    for i in around {
+        let n = m.doc.node(i);
+        n.values = match n.kind {
+            127 => [1, 2, 2, 2, 2, 2, 1].map(N).to_vec(),
+            _ => (-1..=5).map(|k| F(k as f64 * step)).collect(),
+        };
+        n.count = Some(7);
+    }
+    let high = m.circle([0.0, 0.0, 4.0], Z, X, 3.0);
+    let (low, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, 4.0], Z, X));
+    let (a, b) = (m.ring(rim), m.ring(high));
+    m.face(side, true, vec![vec![(a, true)], vec![(b, false)]]);
+    m.face(low, false, vec![vec![(a, false)]]);
+    m.face(top, true, vec![vec![(b, true)]]);
+    has_volume(&m.finish(), 36.0 * PI, 1e-12);
+}
+
+/// A post with an elliptic foot on a plate, and a ball that fills the corner around it. The
+/// centre of the ball moves outside of the post, and the round face looks inwards.
+#[test]
+fn a_filled_corner_around_an_ellipse() {
+    let (a, b, h, r) = (10.0, 6.0, 8.0, 1.0);
+    let mut m = Model::new(Pose::some()[1]);
+    m.block([-20.0, -20.0, -3.0], [20.0, 20.0, 0.0], false);
+    let plate = m.shells[0].1[1].surface;
+    let foot = m.ellipse([0.0, 0.0, r], Z, X, a, b);
+    let up = m.pose.dir(Z);
+    let side = m.shape(67, vec![P(foot), V(up), F(1.0)]);
+    let around = |z: f64| -> Vec<V3> {
+        let at = |i: usize| {
+            let (s, c) = (TAU * (i % 24) as f64 / 24.0).sin_cos();
+            let n = unit([c / a, s / b, 0.0]);
+            [a * c + r * n[0], b * s + r * n[1], z]
+        };
+        (0..=24).map(at).collect()
+    };
+    let above = m.plane([0.0, 0.0, r], Z, X);
+    let wider = m.shape(60, vec![C(b'U'), L(false), P(side), F(r * 1e-3), NoF]);
+    let path = m.ring_between(above, wider, &around(r));
+    let mut v = vec![C(b'R'), P(side), P(plate), P(path)];
+    v.extend([F(r * 1e-3), F(r * 1e-3), F(1.0), F(1.0), P(0), P(0), P(0), P(0)]);
+    let blend = m.shape(56, v);
+    let bound = m.shape(59, vec![N(1), P(blend)]);
+    let rim = m.ring_between(plate, bound, &around(0.0));
+    let top = m.ellipse([0.0, 0.0, h], Z, X, a, b);
+    let lid = m.plane([0.0, 0.0, h], Z, X);
+    let [foot, rim, top] = [foot, rim, top].map(|c| m.ring(c));
+    m.shells[0].1[1].loops.push(vec![(rim, false)]);
+    // Its normal points away from the centre of the ball, and so into the material.
+    m.face(blend, false, vec![vec![(rim, true)], vec![(foot, false)]]);
+    m.face(side, true, vec![vec![(foot, true)], vec![(top, false)]]);
+    m.face(lid, true, vec![vec![(top, true)]]);
+    let x = read(&m.finish().text()).unwrap();
+    let area = r * r * (1.0 - PI / 4.0);
+    let moment = r * r * r * (5.0 / 6.0 - PI / 4.0);
+    let want = 4800.0 + PI * a * b * h + area * round_ellipse(a, b) + TAU * moment;
+    let v = volume(&x);
+    assert!((v / want - 1.0).abs() < 1e-9, "{v} instead of {want}, {:?}", x.warnings);
+    assert!(x.is_well(), "{:?}", x.warnings);
+}
+
 // Wrong solids.
 
 /// What two balls of radius 5 have in common, with centres 6 mm apart. The circle between
@@ -322,7 +404,7 @@ fn the_curve_of_a_second_fin_runs_along_that_fin() {
 /// real capacitor has 20 rounded edges whose ends lie in such vertices. OpenCASCADE finds
 /// 1.0579 mm3 in its STEP twin, and the reader gives 1.0243.
 #[test]
-#[ignore = "a face with an area of zero comes out, and nothing says so"]
+#[ignore = "the short arcs of a rounding are missing, and nothing says so"]
 fn an_arc_inside_a_wide_vertex_is_not_lost_silently() {
     let r = 0.012;
     let made = rounded(r, false);
@@ -740,9 +822,9 @@ fn a_curve_in_a_wavy_surface() {
     assert!((v / (len * h * w) - 1.0).abs() < 1e-3, "{v}");
 }
 
-/// An edge of a file has a tolerance of its own. The reader never looks at it.
+/// An edge of a file has a tolerance of its own. The reader does not look at it, but since
+/// commit 415c9bb it measures the gap itself and says it. Before that it refused the body.
 #[test]
-#[ignore = "an edge 3e-4 mm off is refused, although the file gives it a tolerance of 1e-3 mm"]
 fn the_tolerance_of_an_edge_counts() {
     let mut m = Model::new(Pose::HOME);
     m.block([0.0; 3], [2.0, 3.0, 5.0], false);
@@ -755,7 +837,9 @@ fn the_tolerance_of_an_edge_counts() {
     e.unwrap().values[2] = F(1e-6);
     let x = read(&d.text()).unwrap();
     assert!((volume(&x) / 30.0 - 1.0).abs() < 1e-3);
-    assert!(x.assembly.solids[0].tolerance >= 2.9e-4);
+    // It lies 2.1e-4 mm off each of its two faces.
+    assert!(x.assembly.solids[0].tolerance >= 2.09e-4, "{}", x.assembly.solids[0].tolerance);
+    assert!(!x.warnings.is_empty());
 }
 
 // Silence and damage.
