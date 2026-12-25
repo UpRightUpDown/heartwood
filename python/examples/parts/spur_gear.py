@@ -9,7 +9,7 @@ import involute
 TEETH = involute.outline(module=2, teeth=24, tip=26, root=21.5)
 
 
-def part():
+def part() -> hw.Body:
     wheel = hw.extrude(involute.draw(hw.Profile(), TEETH), 20)
     hub = hw.cylinder(15, 12, at=(0, 0, 20))
     return wheel + hub - hw.cylinder(8, 32) - hw.block(5, 10.3, 32, at=(-2.5, 0, 0))

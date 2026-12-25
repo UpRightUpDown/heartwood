@@ -9,7 +9,7 @@ import heartwood as hw
 LEAN = tan(radians(19))
 TOP, BOTTOM = 5.5 + 2.75 * LEAN, 5.5 - 8.75 * LEAN
 
-SECTION = [(0, 0), (65.25, 0)]
+SECTION: list[tuple[float, float]] = [(0, 0), (65.25, 0)]
 for middle in (10, 25, 40):
     SECTION += [
         (65.25, middle - TOP), (53.75, middle - BOTTOM), (53.75, middle + BOTTOM), (65.25, middle + TOP),
@@ -17,7 +17,7 @@ for middle in (10, 25, 40):
 SECTION += [(65.25, 50), (46, 50), (46, 32), (25, 32), (25, 50), (0, 50)]
 
 
-def part():
+def part() -> hw.Body:
     wheel = hw.revolve(hw.Profile(hw.Frame.XZ).polygon(SECTION), (0, 0, 1))
     return wheel - (hw.cylinder(14, 50) + hw.block(8, 17.3, 50, at=(-4, 0, 0)))
 
