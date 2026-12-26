@@ -23,11 +23,24 @@ pub fn skip(why: &str) {
     eprintln!("SKIPPED: {why}");
 }
 
+/// The profile that these tests were built with. Another one would compile the whole kernel
+/// again. Cargo puts the tests in a directory with the name of the profile.
+fn profile() -> String {
+    let program = std::env::current_exe().unwrap();
+    let names: Vec<_> = program.iter().map(|n| n.to_str().unwrap()).collect();
+    let inside = names.iter().rposition(|n| ["build", "deps"].contains(n)).unwrap();
+    match names[inside - 1] {
+        "debug" => "test",
+        name => name,
+    }
+    .to_owned()
+}
+
 /// The files that cargo makes of this crate: the shared library, its import
 /// library on Windows, and the static library.
 pub fn libraries() -> Vec<PathBuf> {
     // Tests are linked with the library, but only cargo knows where it is.
-    let profile = if cfg!(debug_assertions) { "test" } else { "release" };
+    let profile = profile();
     let out = Command::new(env!("CARGO"))
         .args(["build", "-p", "heartwood-capi", "--lib", "--message-format=json", "--profile"])
         .arg(profile)
