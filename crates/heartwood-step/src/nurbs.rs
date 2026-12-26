@@ -84,7 +84,8 @@ fn read_knots(mults: &mut Cursor, knots: &mut Cursor, limit: usize) -> Result<Ve
                 mults.error_kind(ErrorKind::Value, "the knots do not fit the control points")
             );
         }
-        if out.last().is_some_and(|&l| k <= l) {
+        // Some programs name a knot twice instead of giving it a higher multiplicity.
+        if out.last().is_some_and(|&l| k < l) {
             return Err(knots.error_kind(ErrorKind::Value, "the knots do not increase"));
         }
         out.resize(out.len() + m as usize, k);

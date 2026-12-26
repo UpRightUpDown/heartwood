@@ -6,6 +6,7 @@ mod by_hand;
 use by_hand::*;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
 use heartwood::geom::{Curve as Geom, Surface};
+use heartwood::mass::mass;
 use heartwood::math::{Vec3, vec::vec3};
 use heartwood_step::nurbs::{BsplineCurve, ends_meet, line_or_circle, plane_of, tidy, tidy_curve};
 use std::f64::consts::FRAC_1_SQRT_2;
@@ -36,11 +37,12 @@ fn patch(z: impl Fn(usize, usize) -> f64) -> NurbsSurface {
     NurbsSurface::new(2, 2, k.clone(), k, (0..9).map(at).collect(), None).unwrap()
 }
 
+/// A knot that is named twice counts as often as both say.
 #[test]
-fn knots_that_fall_are_refused() {
+fn knots_that_fall_are_refused_and_those_that_repeat_add_up() {
     let points = [[2.0, 0.0], [1.5, 2.0], [1.0, 3.0], [0.5, 2.0], [0.0, 0.0]];
-    let arch = |knots: &str| {
-        let rest = format!(",(3,1,1,3),({knots}),.UNSPECIFIED.");
+    let arch = |times: &str, knots: &str| {
+        let rest = format!(",({times}),({knots}),.UNSPECIFIED.");
         let c = move |h: &mut Hand, z: f64| {
             let p = points.map(|p| [p[0], p[1], z]);
             h.spline("B_SPLINE_CURVE_WITH_KNOTS", 2, &p, &rest)
@@ -48,9 +50,18 @@ fn knots_that_fall_are_refused() {
         let (a, b) = ([0.0, 0.0], [2.0, 0.0]);
         prism(1.0, &[(a, &straight(a, b), None), (b, &c, None)])
     };
-    one(&arch("0.,1.,2.,3."));
-    refused(&arch("0.,2.,1.,3."), "the knots do not increase");
-    refused(&arch("0.,1.,1.,3."), "the knots do not increase");
+    one(&arch("3,1,1,3", "0.,1.,2.,3."));
+    refused(&arch("3,1,1,3", "0.,2.,1.,3."), "the knots do not increase");
+    // Two parabolas: each takes two thirds of the triangle around it from its chord.
+    let area = 3.0 + 4.0 / 3.0 * 0.25;
+    for (times, knots) in [
+        ("3,2,3", "0.,1.,3."),
+        ("3,1,1,3", "0.,1.,1.,3."),
+        ("1,2,1,1,2,1", "0.,0.,1.,1.,3.,3."),
+    ] {
+        let got = mass(&one(&arch(times, knots))).volume;
+        assert!((got - area).abs() < 1e-12, "{times}: {got} and not {area}");
+    }
 }
 
 /// Knots that differ by rounding leave a piece without length. Short pieces stay.

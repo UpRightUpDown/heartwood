@@ -330,6 +330,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         let mut by_id: HashMap<u64, usize> = HashMap::new();
         let (mut relations, mut definitions, mut uses) = (Vec::new(), Vec::new(), Vec::new());
         let mut copies = Vec::new();
+        let (mut colours, mut layers) = (None, None);
         for &e in self.file.entities() {
             let Ok((name, _)) = self.file.record(e) else {
                 continue;
@@ -346,6 +347,8 @@ impl<'f, 'a> Reader<'f, 'a> {
                 b"SHAPE_DEFINITION_REPRESENTATION" => definitions.push(e),
                 b"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => uses.push(e),
                 b"NEXT_ASSEMBLY_USAGE_OCCURRENCE" => copies.push(e),
+                b"STYLED_ITEM" | b"OVER_RIDING_STYLED_ITEM" => colours = colours.or(Some(e)),
+                b"PRESENTATION_LAYER_ASSIGNMENT" => layers = layers.or(Some(e)),
                 b"" => {
                     if let Ok(Some(_)) = self.file.part(e, b"REPRESENTATION_RELATIONSHIP") {
                         relations.push(e);
@@ -364,6 +367,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 _ => {}
             }
         }
+        self.not_kept(colours, layers);
         self.bare = solids.is_empty();
         // Assembly and part of each copy in the product structure.
         let mut wanted = Vec::new();
@@ -582,6 +586,20 @@ impl<'f, 'a> Reader<'f, 'a> {
         }
         for (name, (n, e)) in std::mem::take(&mut self.skipped) {
             let m = format!("{name} is not supported and was left out ({n} times)");
+            self.warn(self.file.error(e, ErrorKind::Unsupported, m));
+        }
+    }
+
+    /// Says that the colours and layers are gone, and where the first ones are.
+    fn not_kept(&mut self, colours: Option<Entity>, layers: Option<Entity>) {
+        let what = match (colours, layers) {
+            (None, None) => return,
+            (Some(_), None) => "colours",
+            (None, Some(_)) => "layers",
+            _ => "colours and layers",
+        };
+        if let Some(e) = colours.or(layers) {
+            let m = format!("the {what} of this file were left out, as Heartwood does not keep them");
             self.warn(self.file.error(e, ErrorKind::Unsupported, m));
         }
     }

@@ -4,6 +4,7 @@
 //! starts. Parameters are read straight from the text when somebody asks for
 //! them, so nothing is copied and instances that nobody needs cost nothing.
 
+use crate::names::long;
 use crate::error::{ErrorKind, StepError};
 use crate::number::parse_real;
 
@@ -243,15 +244,16 @@ impl<'a> File<'a> {
         })
     }
 
-    /// Name and parameters of an instance. The name of a complex instance is
-    /// empty, and the cursor then stands on its first part.
+    /// Name and parameters of an instance, and the long name if it is written with the
+    /// short one. The name of a complex instance is empty, and the cursor then stands on
+    /// its first part.
     #[inline]
     pub fn record(&self, e: Entity) -> Result<(&'a [u8], Cursor<'a>)> {
         let mut c = Cursor {
             text: self.text,
             pos: e.at,
         };
-        let name = c.word();
+        let name = long(c.word());
         c.open().map_err(|x| x.entity(e.id))?;
         Ok((name, c))
     }
@@ -277,7 +279,7 @@ impl<'a> File<'a> {
             if c.byte() == b')' {
                 return Ok(None);
             }
-            let n = c.word();
+            let n = long(c.word());
             if n.is_empty() {
                 return Err(c.error("expected the name of a part").entity(e.id));
             }

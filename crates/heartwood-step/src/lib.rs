@@ -29,6 +29,12 @@
 //! millimetre is left out, with a warning that says why. In a part of more than
 //! half a metre, the limit is a fifty thousandth of its size.
 //!
+//! # What is left out
+//!
+//! Heartwood keeps no colours, layers, dimensions or drawings. The reader leaves them out
+//! and says so for colours and layers with one warning for each file. The writer never
+//! writes any.
+//!
 //! Not supported are offsets of free-form surfaces, and splines with control
 //! points more than 100 km away from the origin.
 //!
@@ -52,6 +58,7 @@ mod edges;
 mod error;
 mod fit;
 mod geometry;
+mod names;
 mod number;
 pub mod nurbs;
 pub mod part21;

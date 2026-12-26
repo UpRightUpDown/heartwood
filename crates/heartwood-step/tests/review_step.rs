@@ -695,10 +695,9 @@ fn random_bodies_of_every_size_come_back() {
 // ----------------------------------------------------------------------- words
 
 /// Part 21 allows the short names of ISO 10303, such as MNSLBR and ADVFC. Two of the
-/// 332 public files have them, and the reader says that they hold no solids.
+/// 332 public files have them.
 #[test]
-#[ignore = "files with the short names of ISO 10303 are said to hold no solids"]
-fn short_names_are_understood_or_named() {
+fn short_names_are_understood() {
     let mut t = text(&cube(1.0, 2.0, 3.0));
     let short = [
         ("MANIFOLD_SOLID_BREP", "MNSLBR"),
@@ -710,6 +709,59 @@ fn short_names_are_understood_or_named() {
         t = t.replace(&format!("={long}("), &format!("={name}("));
     }
     let import = get(&t);
-    let said = import.warnings.iter().any(|w| w.message.contains("short names"));
-    assert!(import.bodies.len() == 1 || said, "{:?}", import.warnings);
+    assert_eq!(import.bodies.len(), 1, "{:?}", import.warnings);
+    assert!((volume(&import.bodies[0]) - 6.0).abs() < 1e-12);
+
+    // Units and free-form curves are instances of several types at once.
+    let mut body = block(&Frame::WORLD, vec3(4.0, 4.0, 2.0));
+    let ring = torus(&Frame::from_z(vec3(0.0, 0.0, 1.0), vec3(0.0, 0.3, 1.0)), 2.0, 0.5);
+    body = boolean(&body, &ring, Op::Subtract).unwrap();
+    let mut out = Vec::new();
+    write(&[&body], &WriteOptions { unit: Unit::Inch, ..options() }, &mut out).unwrap();
+    let mut t = String::from_utf8(out).unwrap();
+    let want = volume(&get(&t).bodies[0]);
+    let short = [
+        ("B_SPLINE_CURVE_WITH_KNOTS", "BSCWK"),
+        ("CARTESIAN_POINT", "CRTPNT"),
+        ("AXIS2_PLACEMENT_3D", "A2PL3D"),
+        ("TOROIDAL_SURFACE", "TRDSRF"),
+        ("EDGE_CURVE", "EDGCRV"),
+        ("CONVERSION_BASED_UNIT", "CNBSUN"),
+        ("LENGTH_UNIT", "LNGUNT"),
+        ("PLANE_ANGLE_UNIT", "PLANUN"),
+        ("SI_UNIT", "SUNT"),
+        ("NAMED_UNIT", "NMDUNT"),
+        ("GLOBAL_UNIT_ASSIGNED_CONTEXT", "GUAC"),
+    ];
+    for (long, name) in short {
+        assert!(t.contains(&format!("{long}(")), "{long}");
+        for before in ["=", "(", ")", " "] {
+            t = t.replace(&format!("{before}{long}("), &format!("{before}{name}("));
+        }
+    }
+    let import = get(&t);
+    assert_eq!(import.warnings.len(), 0, "{:?}", import.warnings);
+    assert_eq!(volume(&import.bodies[0]), want);
+}
+
+/// Colours and layers are gone after reading, and nobody should have to find that out.
+#[test]
+fn colours_and_layers_that_are_left_out_are_named() {
+    let t = text(&cube(1.0, 2.0, 3.0));
+    let colour = "#9001=STYLED_ITEM('',(),#1);\n#9002=STYLED_ITEM('',(),#1);\n";
+    let layer = "#9003=PRESENTATION_LAYER_ASSIGNMENT('walls','',(#1));\n";
+    for (more, want) in [
+        (String::new(), None),
+        (colour.into(), Some("the colours of this file")),
+        (layer.into(), Some("the layers of this file")),
+        (format!("{layer}{colour}"), Some("the colours and layers of this file")),
+    ] {
+        let import = get(&t.replacen("ENDSEC;\nEND-ISO", &format!("{more}ENDSEC;\nEND-ISO"), 1));
+        assert_eq!(import.bodies.len(), 1);
+        assert_eq!(import.warnings.len(), want.iter().len(), "{:?}", import.warnings);
+        for (w, want) in import.warnings.iter().zip(want) {
+            assert!(w.message.starts_with(want), "{}", w.message);
+            assert!(w.message.contains("left out") && w.instance.is_some_and(|i| i > 9000));
+        }
+    }
 }
