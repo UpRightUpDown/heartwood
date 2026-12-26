@@ -13,7 +13,10 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 default = ["parallel"]
-parallel = ["dep:rayon", "heartwood/parallel", "heartwood-io/parallel", "heartwood-step/parallel"]
+# `heartwood/default` means the same as `heartwood/parallel`. But cargo keeps a build for each
+# list of features, and `cargo -p heartwood` has the default ones. With another list here, a
+# change from one crate to another would compile the whole kernel again.
+parallel = ["dep:rayon", "heartwood/default", "heartwood-io/default", "heartwood-step/default"]
 
 [dependencies]
 heartwood = { path = "../heartwood", default-features = false }

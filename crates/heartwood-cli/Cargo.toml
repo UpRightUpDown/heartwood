@@ -14,8 +14,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-# Without "default", so that a build shares the kernel with the C interface.
-heartwood = { path = "../heartwood", default-features = false, features = ["parallel"] }
+heartwood = { path = "../heartwood" }
 heartwood-io = { path = "../heartwood-io" }
 heartwood-step = { path = "../heartwood-step" }
 
