@@ -18,8 +18,8 @@
 # Commands joined by ; all run, as in any shell, and the last one decides whether it
 # failed. A failure on the left of a | counts too.
 #
-# The script waits, prints the end of each output and leaves the whole of it in
-# target/remote. It fails when a command fails.
+# The script prints the end of each output as soon as that command ends, and leaves the
+# whole of it in target/remote. It fails when a command fails.
 set -euo pipefail
 
 system=ubuntu-latest
@@ -36,6 +36,7 @@ if [ $# = 0 ]; then
   echo "Name at least one command, in quotes. tools/remote -h explains more." >&2
   exit 2
 fi
+if [ $# -gt 100 ]; then echo "At most 100 commands at once." >&2; exit 2; fi
 case $system in *[!a-z0-9.-]*) echo "There is no system '$system'." >&2; exit 2 ;; esac
 case $minutes in ''|*[!0-9]*) echo "-t takes a whole number of minutes." >&2; exit 2 ;; esac
 
@@ -119,56 +120,96 @@ rm -f "$logs/index" "$logs/files" "$logs/places"
 git push --quiet origin "$commit:refs/heads/$branch"
 trap 'git push --quiet origin --delete "$branch" || echo "The branch $branch is still on GitHub." >&2' EXIT
 
+# Asks GitHub for PATH and puts what FILTER leaves of the answer in FILE. Fails when
+# GitHub does not answer. All agents together may ask 5000 times in an hour, but a
+# question whose answer is still the same does not count. So the mark of the last answer
+# goes along with each question.
+ask() { # FILE PATH FILTER
+  local mark= ended=0
+  if [ -s "$1.mark" ]; then mark=$(cat "$1.mark"); fi
+  gh api --include ${mark:+-H "If-None-Match: $mark"} "$2" --jq "$3" > "$1.new" 2> "$logs/errors" || ended=$?
+  tr -d '\r' < "$1.new" > "$1.answer"
+  case $(head -1 "$1.answer") in
+    HTTP/*' 304'*) ;;
+    HTTP/*' 200'*)
+      # An answer that was cut off half way must not be kept as the last one.
+      if [ $ended != 0 ]; then return 1; fi
+      sed -n '1,/^$/s/^[Ee][Tt][Aa][Gg]: //p' "$1.answer" > "$1.mark"
+      sed '1,/^$/d' "$1.answer" > "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
 run=
-for _ in $(seq 20); do
-  run=$(gh run list --repo "$repository" --branch "$branch" --json databaseId --jq '.[0].databaseId // empty' || true)
+for _ in $(seq 60); do
+  if ask "$logs/runs" "repos/$repository/actions/runs?branch=$branch" '.workflow_runs[0].id // empty'; then
+    run=$(cat "$logs/runs")
+  fi
   if [ -n "$run" ]; then break; fi
-  sleep 9
+  sleep 3
 done
 if [ -z "$run" ]; then
+  cat "$logs/errors" >&2
   echo "GitHub did not start the run within three minutes." >&2
   exit 1
 fi
 echo "https://github.com/$repository/actions/runs/$run"
 
-# One failed request is no answer, so it is asked again. Ten in a row are. All agents
-# together may ask 5000 times in an hour, so nobody asks more than twice a minute.
+failed=0
+# Prints how one command ended, and the end of its output.
+report() { # JOB NAME CONCLUSION SECONDS
+  if [ "$3" != success ]; then failed=1; fi
+  # The output can come a moment after the end. gh holds back output with colours in it
+  # unless it is told otherwise. Each line starts with the time, which no one needs.
+  for _ in 1 2 3 4 5; do
+    if gh api --allow-escape-sequences "repos/$repository/actions/jobs/$1/logs" > "$logs/raw" 2> "$logs/errors"; then break; fi
+    echo "The output could not be read." > "$logs/raw"
+    sleep 3
+  done
+  tr -d '\r' < "$logs/raw" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^[^ ]*[0-9]Z //' > "$logs/$2.txt"
+  printf '\n=== %s: %s after %s s: %s\n' "$2" "$3" "$4" "$(cat "$logs/${2#run-}.sh")"
+  # What comes before and after is about the machine and the checkout. When the command
+  # never started, that part is what matters.
+  if grep -qx 'output of the command:' "$logs/$2.txt"; then
+    sed '1,/^output of the command:$/d; /^Post job cleanup/,$d; /^##\[/d' "$logs/$2.txt" | tail -n 40
+  else
+    tail -n 40 "$logs/$2.txt"
+  fi
+}
+
+# Each command is reported as soon as it ends, so nobody waits for the slowest one to
+# read about the others. After five minutes without an answer the script gives up.
+reported=' '
 unanswered=0
+round=0
 while true; do
-  if status=$(gh run view "$run" --repo "$repository" --json status --jq .status 2> "$logs/errors"); then
+  round=$((round + 1))
+  # Once a minute, and at the first round, whether the whole run is over. It can end
+  # without a job for each command, when someone cancels it.
+  over=
+  if [ $((round % 12)) = 1 ] && ask "$logs/state" "repos/$repository/actions/runs/$run" .status; then
+    over=$(cat "$logs/state")
+  fi
+  if ask "$logs/jobs" "repos/$repository/actions/runs/$run/jobs?per_page=100" \
+    '.jobs[] | select(.status == "completed") | "\(.id) \(.name) \(.conclusion) \(try ((.completed_at | fromdate) - (.started_at | fromdate)) catch 0)"'; then
     unanswered=0
-    if [ "$status" = completed ]; then break; fi
+    while read -r job name conclusion seconds; do
+      case $reported in *" $name "*) continue ;; esac
+      report "$job" "$name" "$conclusion" "$seconds" < /dev/null
+      reported="$reported$name "
+    done < "$logs/jobs"
+    if [ "$(wc -w <<< "$reported")" -ge $# ] || [ "$over" = completed ]; then break; fi
   else
     unanswered=$((unanswered + 1))
-    if [ $unanswered = 10 ]; then
+    if [ $unanswered = 60 ]; then
       cat "$logs/errors" >&2
       echo "GitHub no longer answers. The run goes on at the address above." >&2
       exit 1
     fi
   fi
-  sleep 30
+  sleep 5
 done
-
-failed=0
-jobs=$(gh api "repos/$repository/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | "\(.id) \(.name) \(.conclusion) \(((.completed_at | fromdate) - (.started_at | fromdate)))"' | tr -d '\r')
-# gh holds back output with colours in it unless it is told otherwise. Each line starts
-# with the time, which no one needs.
-while read -r job name _; do
-  { gh api --allow-escape-sequences "repos/$repository/actions/jobs/$job/logs" || echo "The output could not be read."; } |
-    tr -d '\r' | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^[^ ]*[0-9]Z //' > "$logs/$name.txt" &
-done <<< "$jobs"
-wait
-while read -r job name conclusion seconds; do
-  number=${name#run-}
-  if [ "$conclusion" != success ]; then failed=1; fi
-  printf '\n=== %s: %s after %s s: %s\n' "$name" "$conclusion" "$seconds" "${!number}"
-  # What comes before and after is about the machine and the checkout. When the command
-  # never started, that part is what matters.
-  if grep -qx 'output of the command:' "$logs/$name.txt"; then
-    sed '1,/^output of the command:$/d; /^Post job cleanup/,$d; /^##\[/d' "$logs/$name.txt" | tail -n 40
-  else
-    tail -n 40 "$logs/$name.txt"
-  fi
-done <<< "$jobs"
+if [ "$(wc -w <<< "$reported")" -lt $# ]; then failed=1; echo "The run ended before all commands did." >&2; fi
+rm -f "$logs"/{runs,state,jobs}{,.new,.answer,.mark} "$logs"/{raw,errors}
 printf '\nThe whole output is in %s\n' "$logs"
 exit $failed
