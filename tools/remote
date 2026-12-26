@@ -36,6 +36,7 @@ if [ $# = 0 ]; then
   echo "Name at least one command, in quotes. tools/remote -h explains more." >&2
   exit 2
 fi
+if [ $# -gt 100 ]; then echo "At most 100 commands at once." >&2; exit 2; fi
 case $system in *[!a-z0-9.-]*) echo "There is no system '$system'." >&2; exit 2 ;; esac
 case $minutes in ''|*[!0-9]*) echo "-t takes a whole number of minutes." >&2; exit 2 ;; esac
 
@@ -124,13 +125,15 @@ trap 'git push --quiet origin --delete "$branch" || echo "The branch $branch is 
 # question whose answer is still the same does not count. So the mark of the last answer
 # goes along with each question.
 ask() { # FILE PATH FILTER
-  local mark=
+  local mark= ended=0
   if [ -s "$1.mark" ]; then mark=$(cat "$1.mark"); fi
-  gh api --include ${mark:+-H "If-None-Match: $mark"} "$2" --jq "$3" > "$1.new" 2> "$logs/errors" || true
+  gh api --include ${mark:+-H "If-None-Match: $mark"} "$2" --jq "$3" > "$1.new" 2> "$logs/errors" || ended=$?
   tr -d '\r' < "$1.new" > "$1.answer"
   case $(head -1 "$1.answer") in
     HTTP/*' 304'*) ;;
     HTTP/*' 200'*)
+      # An answer that was cut off half way must not be kept as the last one.
+      if [ $ended != 0 ]; then return 1; fi
       sed -n '1,/^$/s/^[Ee][Tt][Aa][Gg]: //p' "$1.answer" > "$1.mark"
       sed '1,/^$/d' "$1.answer" > "$1" ;;
     *) return 1 ;;
@@ -175,8 +178,7 @@ report() { # JOB NAME CONCLUSION SECONDS
 }
 
 # Each command is reported as soon as it ends, so nobody waits for the slowest one to
-# read about the others. One failed request is no answer, so it is asked again. Those of
-# two minutes are.
+# read about the others. After five minutes without an answer the script gives up.
 reported=' '
 unanswered=0
 round=0
@@ -199,7 +201,7 @@ while true; do
     if [ "$(wc -w <<< "$reported")" -ge $# ] || [ "$over" = completed ]; then break; fi
   else
     unanswered=$((unanswered + 1))
-    if [ $unanswered = 24 ]; then
+    if [ $unanswered = 60 ]; then
       cat "$logs/errors" >&2
       echo "GitHub no longer answers. The run goes on at the address above." >&2
       exit 1
