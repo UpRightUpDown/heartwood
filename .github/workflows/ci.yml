@@ -18,6 +18,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Every machine here builds once and is thrown away. So nothing reads the files for the
+  # next build, nor the line numbers for a debugger. A panic names its line without them.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   # One fixed release, so that a new lint of clippy or a new format does not fail a
   # change that has nothing to do with it.
   RUSTUP_TOOLCHAIN: "1.100"
