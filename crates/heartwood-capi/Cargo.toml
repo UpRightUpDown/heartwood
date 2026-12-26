@@ -13,7 +13,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 default = ["parallel"]
-parallel = ["dep:rayon", "heartwood/parallel", "heartwood-io/parallel", "heartwood-step/parallel"]
+parallel = ["dep:rayon", "heartwood/default", "heartwood-io/default", "heartwood-step/default"]
 
 [dependencies]
 heartwood = { path = "../heartwood", default-features = false }
