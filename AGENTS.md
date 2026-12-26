@@ -46,16 +46,23 @@ tools/remote -o windows-latest "cargo test --locked --profile quick -p heartwood
 - Send every test suite, clippy run, random test and long search there. Run `cargo check` and single small tests on your own computer.
 - Give each part a command of its own when the parts do not depend on each other. GitHub runs 20 commands at once for all agents together.
 - Start it in the background and go on with work that needs no build.
+- Do not wait for it with `sleep` in a loop when your tools tell you that a command in the background has ended. In the first two days of work, agents spent 35 hours in loops with `sleep`, and each loop held up the calls sent with it.
 - Measure times for the benchmark on a quiet computer, never there. The machines differ by about 30%. To see whether a change helps, run the old and the new version one after the other in one command.
 - A program that calls Windows needs `-o windows-latest`.
 - Everyone can read the files and the output, so send nothing secret.
 
-If your branch does not have the script yet, use the one of another branch:
+If your branch does not have the script yet, use the one of `main`:
 
 ```sh
-git fetch origin && git show origin/remote-runs:tools/remote > target/remote.sh
+git fetch origin && git show origin/main:tools/remote > target/remote.sh
 bash target/remote.sh "cargo test --profile quick -p heartwood --lib"
 ```
+
+### Keep your own commands short
+
+- Calls that you send in one message can run one after the other. Send a build or a test in a message of its own or in the background, and quick reads together.
+- Start a command in the background when it may take longer than two minutes. In the foreground your tools may cut it off then.
+- A rebuild with the profile `quick` takes a few seconds on a quiet computer. With 25 agents on 12 cores it took 4 minutes. When a small rebuild takes more than a minute, others are building too: send yours to GitHub.
 
 ## Rules of the kernel
 
